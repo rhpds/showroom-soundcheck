@@ -42,7 +42,15 @@ def _split_comma_lower(value: Any) -> Any:
     return value
 
 
+def _split_comma_filtered(value: Any) -> Any:
+    """Split a comma-separated env var string into a stripped, blank-filtered list."""
+    if isinstance(value, str):
+        return [item.strip() for item in value.split(",") if item.strip()]
+    return value
+
+
 CommaSeparatedList = Annotated[list[str], NoDecode, BeforeValidator(_split_comma)]
+CommaSeparatedListFiltered = Annotated[list[str], NoDecode, BeforeValidator(_split_comma_filtered)]
 LowercasedEmailSet = Annotated[frozenset[str], NoDecode, BeforeValidator(_split_comma_lower)]
 
 
@@ -117,6 +125,21 @@ class Settings(BaseSettings):
     log_format: str = "text"
     cors_origins: CommaSeparatedList = Field(default_factory=lambda: ["http://localhost:5173"])
     api_key: str = ""
+
+    # -- Developer API access (dedicated Route, bypasses the oauth-proxy) ---
+    # Distinct from `api_key` (the internal key the frontend proxy presents on
+    # behalf of the authenticated browser UI) so that revoking/rotating a
+    # developer's key never requires touching the internal one. Supports
+    # multiple comma-separated keys so a new key can be issued and the old one
+    # removed in a follow-up change, rather than a simultaneous swap.
+    developer_api_keys: CommaSeparatedListFiltered = Field(default_factory=list)
+    # Path prefixes a valid developer key (or the internal api_key) unlocks for
+    # *every* HTTP method, not just mutating ones. Deliberately excludes
+    # /api/workshops (live multi-cluster Babylon K8s state) and
+    # /api/config/clusters -- a leaked developer key can't reach those.
+    developer_api_paths: CommaSeparatedListFiltered = Field(
+        default_factory=lambda: ["/api/sessions", "/api/groups", "/api/check"]
+    )
     enable_docs: bool = True
 
     @field_validator("verify_ssl", "enable_docs", mode="before")
@@ -211,6 +234,25 @@ class Settings(BaseSettings):
                 "Set POSTGRES_PASSWORD or DATABASE_URL for production."
             )
 
+    def warn_developer_keys_without_internal_key(self) -> None:
+        """Warn if DEVELOPER_API_KEYS is set without the internal API_KEY.
+
+        Once ``developer_api_keys`` is non-empty, *every* method (including
+        GET) on the developer-exposed paths (``developer_api_paths``)
+        requires a valid key -- including requests proxied in from the
+        authenticated browser UI. Without an internal ``api_key`` for the
+        frontend proxy to present (mirrored to its own ``BACKEND_API_KEY`` env
+        var), the UI's own session/group pages would be locked out of their
+        own API.
+        """
+        if self.developer_api_keys and not self.api_key:
+            logger.warning(
+                "DEVELOPER_API_KEYS is set without API_KEY -- the browser UI will be locked "
+                "out of %s unless API_KEY is also set (and mirrored to the frontend's "
+                "BACKEND_API_KEY env var).",
+                ", ".join(self.developer_api_paths),
+            )
+
 
 settings = Settings()
 
@@ -230,6 +272,8 @@ VERIFY_SSL = settings.verify_ssl
 LOG_FORMAT = settings.log_format
 CORS_ORIGINS = settings.cors_origins
 API_KEY = settings.api_key
+DEVELOPER_API_KEYS = settings.developer_api_keys
+DEVELOPER_API_PATHS = settings.developer_api_paths
 REDIS_URL = settings.redis_url
 ENABLE_DOCS = settings.enable_docs
 MAX_SSE_CONNECTIONS = settings.max_sse_connections
@@ -244,3 +288,7 @@ def get_async_db_url() -> str:
 
 def warn_default_credentials() -> None:
     settings.warn_default_credentials()
+
+
+def warn_developer_keys_without_internal_key() -> None:
+    settings.warn_developer_keys_without_internal_key()

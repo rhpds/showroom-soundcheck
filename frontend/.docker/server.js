@@ -7,6 +7,12 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const STATIC_DIR = join(__dirname, 'build');
 const PORT = parseInt(process.env.PORT || '5173', 10);
 const BACKEND_URL = new URL(process.env.BACKEND_URL || 'http://localhost:8000');
+// Trusted internal key this server-side proxy presents to the backend on
+// behalf of the oauth-proxy-authenticated browser UI (mirrors the backend's
+// own API_KEY). Lets the backend require a key on every method -- including
+// GET -- for the developer-exposed paths (sessions/groups/check) without
+// locking the UI's own pages out of its own API. See AGENTS.md / deploy/README.md.
+const BACKEND_API_KEY = process.env.BACKEND_API_KEY || '';
 
 const MIME_TYPES = {
 	'.html': 'text/html; charset=utf-8',
@@ -37,12 +43,18 @@ async function serveFile(res, filePath) {
 }
 
 function proxyToBackend(req, res) {
+	const headers = { ...req.headers, host: BACKEND_URL.host };
+	if (BACKEND_API_KEY) {
+		// Overrides any client-supplied X-API-Key -- this hop is the trusted one.
+		headers['x-api-key'] = BACKEND_API_KEY;
+	}
+
 	const opts = {
 		hostname: BACKEND_URL.hostname,
 		port: BACKEND_URL.port || 80,
 		path: req.url,
 		method: req.method,
-		headers: { ...req.headers, host: BACKEND_URL.host }
+		headers
 	};
 
 	const proxy = httpRequest(opts, (upstream) => {

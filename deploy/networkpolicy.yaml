@@ -84,6 +84,34 @@ spec:
         - protocol: TCP
           port: 8000
 ---
+# Allow ingress to the backend directly from the OpenShift router, for the
+# dedicated developer-API Route (app-api-route.yaml) that bypasses oauth-proxy.
+# Additive to allow-frontend-to-app above (NetworkPolicies selecting the same
+# pods are OR'd together) -- mirrors allow-router-to-proxy but targets the
+# app pods on port 8000 instead of oauth-proxy on 4180.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-router-to-app
+  namespace: showroom-soundcheck
+  labels:
+    app.kubernetes.io/name: showroom-soundcheck-app
+    app.kubernetes.io/part-of: showroom-soundcheck
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: showroom-soundcheck-app
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: ingress
+      ports:
+        - protocol: TCP
+          port: 8000
+---
 # Allow app pods to reach postgres on port 5432
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

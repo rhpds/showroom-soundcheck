@@ -41,6 +41,11 @@ spec:
                 name: postgres-credentials
             - secretRef:
                 name: showroom-soundcheck-app-secrets
+            - secretRef:
+                name: showroom-soundcheck-developer-api-keys
+                # Safe to apply before the secret exists -- DEVELOPER_API_KEYS
+                # simply stays unset until it's created (see deploy/README.md).
+                optional: true
           env:
             - name: PYTHONUNBUFFERED
               value: "1"

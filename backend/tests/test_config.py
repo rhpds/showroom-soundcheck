@@ -18,6 +18,8 @@ _ENV_VARS = (
     "LOG_FORMAT",
     "CORS_ORIGINS",
     "API_KEY",
+    "DEVELOPER_API_KEYS",
+    "DEVELOPER_API_PATHS",
     "ENABLE_DOCS",
     "REDIS_URL",
     "DEMO_TEAM_EMAILS",
@@ -56,6 +58,8 @@ class TestDefaults:
         assert s.log_format == "text"
         assert s.cors_origins == ["http://localhost:5173"]
         assert s.api_key == ""
+        assert s.developer_api_keys == []
+        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check"]
         assert s.enable_docs is True
         assert s.redis_url == "redis://localhost:6379"
         assert s.demo_team_emails == frozenset()
@@ -108,6 +112,52 @@ class TestCorsOrigins:
     def test_wildcard_among_others_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
         with pytest.raises(RuntimeError, match="CORS_ORIGINS must not contain"):
             make_settings(monkeypatch, CORS_ORIGINS="https://a.com,*")
+
+
+class TestDeveloperApiAccess:
+    def test_developer_api_keys_default_empty(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch)
+        assert s.developer_api_keys == []
+
+    def test_developer_api_keys_comma_split_and_strip(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, DEVELOPER_API_KEYS=" key-one ,key-two")
+        assert s.developer_api_keys == ["key-one", "key-two"]
+
+    def test_developer_api_keys_blank_entries_filtered(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, DEVELOPER_API_KEYS="key-one,,  ,key-two")
+        assert s.developer_api_keys == ["key-one", "key-two"]
+
+    def test_developer_api_paths_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch)
+        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check"]
+
+    def test_developer_api_paths_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, DEVELOPER_API_PATHS="/api/sessions")
+        assert s.developer_api_paths == ["/api/sessions"]
+
+    def test_warn_developer_keys_without_internal_key_warns(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        s = make_settings(monkeypatch, DEVELOPER_API_KEYS="dev-key")
+        with caplog.at_level("WARNING"):
+            s.warn_developer_keys_without_internal_key()
+        assert any("DEVELOPER_API_KEYS is set without API_KEY" in r.message for r in caplog.records)
+
+    def test_warn_developer_keys_with_internal_key_does_not_warn(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        s = make_settings(monkeypatch, DEVELOPER_API_KEYS="dev-key", API_KEY="internal-key")
+        with caplog.at_level("WARNING"):
+            s.warn_developer_keys_without_internal_key()
+        assert not any("DEVELOPER_API_KEYS is set without API_KEY" in r.message for r in caplog.records)
+
+    def test_warn_no_developer_keys_does_not_warn(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        s = make_settings(monkeypatch)
+        with caplog.at_level("WARNING"):
+            s.warn_developer_keys_without_internal_key()
+        assert not any("DEVELOPER_API_KEYS is set without API_KEY" in r.message for r in caplog.records)
 
 
 class TestDemoTeamEmails:
