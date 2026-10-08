@@ -1,26 +1,28 @@
 ---
 # Dedicated developer-API Route — bypasses the oauth-proxy entirely and goes
-# straight to the backend Service. Protected at the app layer by
-# DEVELOPER_API_KEYS / API_KEY (see api_key_guard in backend/soundcheck/main.py)
-# rather than an OpenShift login, since external developers integrating with
-# this API have no cluster account. Only unlocks the path prefixes listed in
-# DEVELOPER_API_PATHS (sessions/groups/check by default) -- see deploy/README.md.
+# to the dev-api-gateway Service (NOT the backend directly), which validates
+# X-API-Key against DEVELOPER_API_KEYS and only forwards the
+# DEVELOPER_API_PATHS subset (sessions/groups/check by default) on to the
+# real backend. This mirrors the human path's shape (Route -> oauth-proxy ->
+# frontend -> backend) for machine traffic (Route -> dev-api-gateway ->
+# backend) -- see dev-api-gateway-deployment.yaml and deploy/README.md. The
+# backend itself has no knowledge of developer keys.
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   name: showroom-soundcheck-api
   namespace: showroom-soundcheck
   labels:
-    app.kubernetes.io/name: showroom-soundcheck-app
+    app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
     app.kubernetes.io/part-of: showroom-soundcheck
-    app.kubernetes.io/component: web
+    app.kubernetes.io/component: dev-api-gateway
   annotations:
     haproxy.router.openshift.io/timeout: 3600s
 spec:
   host: api-showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com
   to:
     kind: Service
-    name: showroom-soundcheck-app
+    name: showroom-soundcheck-dev-api-gateway
     weight: 100
   port:
     targetPort: http

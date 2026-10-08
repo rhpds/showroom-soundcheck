@@ -1,0 +1,132 @@
+"""Standalone reverse-proxy gateway for external developer API access.
+
+Runs as its own process -- same backend container image, different uvicorn
+target (``uvicorn soundcheck.dev_api_gateway:app``), same pattern already
+used for the SAQ workers ("same image, different command"). Its own
+Deployment/Service fronts the dedicated ``showroom-soundcheck-api`` Route,
+which bypasses the oauth-proxy entirely (external developers have no
+OpenShift cluster account).
+
+This keeps the two trust domains fully decoupled:
+
+- Human UI traffic: Route -> oauth-proxy (validates OCP login) -> frontend
+  -> backend. The backend is otherwise unreachable (see NetworkPolicy), so it
+  implicitly trusts anything that arrives from the frontend. No credential
+  needed on that hop.
+- External machine traffic: Route -> this gateway (validates ``X-API-Key``
+  against ``DEVELOPER_API_KEYS``) -> backend. The backend is equally
+  unreachable from the public router directly -- only from this gateway or
+  the frontend (see NetworkPolicy).
+
+The backend's own ``api_key_guard`` (``main.py``) is unrelated to this
+feature and knows nothing about developer keys. Only requests whose path
+falls under ``DEVELOPER_API_PATHS`` are forwarded at all; everything else
+(e.g. ``/api/workshops``, ``/api/config/clusters``) gets a 404 here, without
+ever reaching the backend.
+"""
+
+import hmac
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from .config import BACKEND_URL, DEVELOPER_API_KEYS, DEVELOPER_API_PATHS
+
+logger = logging.getLogger(__name__)
+
+# Headers that shouldn't be forwarded as-is in either direction.
+_STRIP_REQUEST_HEADERS = {"host", "x-api-key", "content-length"}
+_STRIP_RESPONSE_HEADERS = {"content-encoding", "transfer-encoding", "content-length", "connection"}
+
+_client: httpx.AsyncClient | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    global _client  # noqa: PLW0603
+    # No read timeout: session/group SSE streams (/api/sessions/{id}/stream)
+    # are long-lived and must not be killed by a client-side timeout here.
+    _client = httpx.AsyncClient(
+        base_url=BACKEND_URL,
+        timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
+    )
+    logger.info("Developer API gateway started (backend=%s)", BACKEND_URL)
+    yield
+    await _client.aclose()
+
+
+app = FastAPI(
+    title="Showroom Soundcheck - Developer API Gateway",
+    description="Reverse proxy exposing a scoped subset of the Soundcheck API to external developers.",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+
+
+@app.get("/healthz")
+async def healthz() -> dict:
+    """Liveness/readiness for this gateway process itself -- never proxied."""
+    return {"status": "ok"}
+
+
+def _matches_developer_path(path: str) -> bool:
+    """Check whether ``path`` falls under one of the developer-exposed API path prefixes."""
+    return any(path == prefix or path.startswith(f"{prefix}/") for prefix in DEVELOPER_API_PATHS)
+
+
+def _is_valid_developer_key(provided: str) -> bool:
+    """Constant-time check of ``provided`` against the configured developer keys."""
+    if not provided:
+        return False
+    return any(hmac.compare_digest(provided, key) for key in DEVELOPER_API_KEYS)
+
+
+@app.api_route(
+    "/{full_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+)
+async def proxy(full_path: str, request: Request) -> Response:
+    """Validate the request, then stream it through to the real backend."""
+    path = f"/{full_path}"
+
+    if not _matches_developer_path(path):
+        return JSONResponse(status_code=404, content={"detail": "Not found"})
+
+    if not _is_valid_developer_key(request.headers.get("X-API-Key", "")):
+        return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
+
+    assert _client is not None  # set by lifespan before any request can arrive
+
+    upstream_request = _client.build_request(
+        request.method,
+        path,
+        params=request.query_params,
+        headers=[(k, v) for k, v in request.headers.items() if k.lower() not in _STRIP_REQUEST_HEADERS],
+        content=request.stream(),
+    )
+    try:
+        upstream_response = await _client.send(upstream_request, stream=True)
+    except httpx.TransportError:
+        logger.exception("Failed to reach backend at %s%s", BACKEND_URL, path)
+        return JSONResponse(status_code=502, content={"detail": "Backend unreachable"})
+
+    response_headers = {k: v for k, v in upstream_response.headers.items() if k.lower() not in _STRIP_RESPONSE_HEADERS}
+
+    async def forward_body() -> AsyncIterator[bytes]:
+        try:
+            async for chunk in upstream_response.aiter_bytes():
+                yield chunk
+        finally:
+            await upstream_response.aclose()
+
+    return StreamingResponse(
+        forward_body(),
+        status_code=upstream_response.status_code,
+        headers=response_headers,
+    )

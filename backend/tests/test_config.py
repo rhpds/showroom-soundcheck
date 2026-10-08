@@ -20,6 +20,7 @@ _ENV_VARS = (
     "API_KEY",
     "DEVELOPER_API_KEYS",
     "DEVELOPER_API_PATHS",
+    "BACKEND_URL",
     "ENABLE_DOCS",
     "REDIS_URL",
     "DEMO_TEAM_EMAILS",
@@ -60,6 +61,7 @@ class TestDefaults:
         assert s.api_key == ""
         assert s.developer_api_keys == []
         assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check"]
+        assert s.backend_url == "http://localhost:8000"
         assert s.enable_docs is True
         assert s.redis_url == "redis://localhost:6379"
         assert s.demo_team_emails == frozenset()
@@ -135,29 +137,9 @@ class TestDeveloperApiAccess:
         s = make_settings(monkeypatch, DEVELOPER_API_PATHS="/api/sessions")
         assert s.developer_api_paths == ["/api/sessions"]
 
-    def test_warn_developer_keys_without_internal_key_warns(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        s = make_settings(monkeypatch, DEVELOPER_API_KEYS="dev-key")
-        with caplog.at_level("WARNING"):
-            s.warn_developer_keys_without_internal_key()
-        assert any("DEVELOPER_API_KEYS is set without API_KEY" in r.message for r in caplog.records)
-
-    def test_warn_developer_keys_with_internal_key_does_not_warn(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        s = make_settings(monkeypatch, DEVELOPER_API_KEYS="dev-key", API_KEY="internal-key")
-        with caplog.at_level("WARNING"):
-            s.warn_developer_keys_without_internal_key()
-        assert not any("DEVELOPER_API_KEYS is set without API_KEY" in r.message for r in caplog.records)
-
-    def test_warn_no_developer_keys_does_not_warn(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        s = make_settings(monkeypatch)
-        with caplog.at_level("WARNING"):
-            s.warn_developer_keys_without_internal_key()
-        assert not any("DEVELOPER_API_KEYS is set without API_KEY" in r.message for r in caplog.records)
+    def test_backend_url_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, BACKEND_URL="http://showroom-soundcheck-app:8000")
+        assert s.backend_url == "http://showroom-soundcheck-app:8000"
 
 
 class TestDemoTeamEmails:

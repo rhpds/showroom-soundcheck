@@ -38,14 +38,6 @@ spec:
           env:
             - name: BACKEND_URL
               value: "http://showroom-soundcheck-app:8000"
-            - name: BACKEND_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: showroom-soundcheck-app-secrets
-                  key: API_KEY
-                  # Safe to apply before API_KEY is added to the secret --
-                  # BACKEND_API_KEY simply stays unset (see deploy/README.md).
-                  optional: true
           readinessProbe:
             httpGet:
               path: /

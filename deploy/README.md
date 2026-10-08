@@ -10,13 +10,17 @@ dedicated Route bypasses the proxy entirely for external developer API access
 
 ## Architecture
 
+Two fully independent, symmetric entry points converge on the same backend
+`Service` -- the backend never needs to know which one a request came
+through, and the two never need to share a credential:
+
 ```
-Internet → Route (edge TLS)                      Internet → Route (edge TLS, api- host)
-            → Service :4180                                   → Service :8000 (backend, direct)
-              → oauth-proxy :4180  ← authenticates against OCP OAuth
-                → frontend :5173   ← Node.js (SvelteKit static + /api proxy)
-                    → backend :8000  ← FastAPI API server  ←───────────────┘
-                                                             (X-API-Key required instead of OAuth)
+Human:   Internet → Route (edge TLS)        → Service :4180 → oauth-proxy :4180 ← authenticates against OCP OAuth
+                                                                  → frontend :5173 ← Node.js (SvelteKit static + /api proxy)
+                                                                        → backend :8000 ← FastAPI API server
+                                                                              ↑
+Machine: Internet → Route (edge TLS, api- host) → Service :8001 → dev-api-gateway :8001 ← validates X-API-Key ─┘
+                                                                     (scoped to DEVELOPER_API_PATHS)
 
 backend ──┬──→ postgres :5432  (session/group/check data)
            └──→ redis :6379     (SAQ task queue + pub/sub events)
@@ -24,6 +28,12 @@ backend ──┬──→ postgres :5432  (session/group/check data)
 orchestration-worker ──→ redis + postgres  (fan-out session/group orchestration)
 check-worker ──────────→ redis + postgres  (individual health checks)
 ```
+
+`NetworkPolicy` enforces that the backend is reachable *only* from `frontend`
+or `dev-api-gateway` pods -- never directly from the router. That's what lets
+each front door own its own authentication scheme independently: the backend
+and frontend have no idea `DEVELOPER_API_KEYS` exists, and the gateway has no
+idea the oauth-proxy exists.
 
 ## Prerequisites
 
@@ -70,18 +80,19 @@ Update `stringData` values before deploying:
 | Key              | Description                                                                     |
 |------------------|----------------------------------------------------------------------------------|
 | DEMO_TEAM_EMAILS | Comma-separated emails treated as "Demo team" provisioners for the workshop dashboard's "Provisioned by" filter |
-| API_KEY          | Optional. Internal key the frontend's server-side proxy presents to the backend (mirrored to the frontend Deployment's `BACKEND_API_KEY` env, read from this same secret/key — see `frontend-deployment.yaml`). **Required if `DEVELOPER_API_KEYS` below is set**, otherwise the browser UI's own session/group pages get locked out of their own API. |
+| API_KEY          | Optional, pre-existing, and unrelated to developer API access below -- if set, required via `X-API-Key` for mutating requests made directly to the backend. Not used by the frontend or the dev-api-gateway. |
 
 #### Developer API keys (`app-developer-api-key-secret.yaml`)
 
-Backs the dedicated `showroom-soundcheck-api` Route — see
-[Developer API Access](#developer-api-access). Optional; the backend
-Deployment references this secret with `optional: true`, so it's safe to
-`oc apply -f deploy/` before this file exists.
+Consumed *only* by the `dev-api-gateway` Deployment (not the backend, not the
+frontend) — see [Developer API Access](#developer-api-access). Optional; the
+gateway Deployment references this secret with `optional: true`, so it's
+safe to `oc apply -f deploy/` before this file exists (every request will
+401 until it's created).
 
 | Key                 | Description                                                                                   |
 |---------------------|------------------------------------------------------------------------------------------------|
-| DEVELOPER_API_KEYS  | Comma-separated keys for external developer integrations (one per consumer, generate with `openssl rand -hex 32`). Distinct from the internal `API_KEY` above. |
+| DEVELOPER_API_KEYS  | Comma-separated keys for external developer integrations (one per consumer, generate with `openssl rand -hex 32`). Entirely separate from the internal `API_KEY` above. |
 
 ### ConfigMap (`app-configmap.yaml`)
 
@@ -100,7 +111,7 @@ Shared by the backend and both workers:
 | BABYLON_CATALOG_URLS      | (JSON)  | JSON map of cluster→catalog URL              |
 | BABYLON_DEFAULT_CLUSTERS  | (JSON, empty → all configured) | JSON array of clusters pre-selected on the workshop dashboard's cluster filter |
 | CORS_ORIGINS              | (empty → localhost default in app) | Comma-separated browser origins allowed to call the API (no `*`) |
-| DEVELOPER_API_PATHS       | `/api/sessions,/api/groups,/api/check` | Optional override. Path prefixes a valid key from `DEVELOPER_API_KEYS` / `API_KEY` unlocks for every HTTP method via the developer Route |
+| DEVELOPER_API_PATHS       | `/api/sessions,/api/groups,/api/check` | Optional override. Also consumed by `dev-api-gateway` (shares this ConfigMap) -- path prefixes it forwards to the backend; everything else gets a 404 from the gateway |
 
 ### Updating Image Tags
 
@@ -138,20 +149,22 @@ oc set image deployment/showroom-soundcheck-frontend \
 | `redis-service.yaml`        | Service (redis)                            |
 | `app-serviceaccount.yaml`   | ServiceAccount (OAuth redirect annotation) |
 | `app-oauth-secret.yaml`     | Secret (proxy session cookie) — git-ignored |
-| `app-secret.yaml`           | Secret (demo team email roster + optional internal `API_KEY`) — git-ignored |
+| `app-secret.yaml`           | Secret (demo team email roster + optional, unrelated internal `API_KEY`) — git-ignored |
 | `app-developer-api-key-secret.yaml` | Secret (`DEVELOPER_API_KEYS` for external developers) — git-ignored, optional |
-| `app-configmap.yaml`        | ConfigMap (shared backend/worker settings) |
+| `app-configmap.yaml`        | ConfigMap (shared backend/worker/dev-api-gateway settings) |
 | `app-deployment.yaml`       | Deployment (FastAPI backend)               |
 | `app-service.yaml`          | Service (backend HTTP)                     |
 | `frontend-deployment.yaml`  | Deployment (SvelteKit frontend)            |
 | `frontend-service.yaml`     | Service (frontend HTTP)                    |
 | `worker-deployment.yaml`    | Deployments (orchestration + check workers)|
+| `dev-api-gateway-deployment.yaml` | Deployment (developer-API gateway, same backend image, different command) |
+| `dev-api-gateway-service.yaml`  | Service (gateway port 8001)           |
 | `oauth-proxy-deployment.yaml` | Deployment (OAuth proxy)                 |
 | `oauth-proxy-service.yaml`  | Service (proxy port 4180)                  |
 | `app-route.yaml`            | Route (TLS edge → proxy, human UI)         |
-| `app-api-route.yaml`        | Route (TLS edge → backend directly, developer API) |
+| `app-api-route.yaml`        | Route (TLS edge → dev-api-gateway, developer API) |
 | `app-pdb.yaml`              | PodDisruptionBudget (backend availability) |
-| `networkpolicy.yaml`        | NetworkPolicies (ingress restrictions, incl. router → backend for the developer Route) |
+| `networkpolicy.yaml`        | NetworkPolicies (ingress restrictions, incl. router → dev-api-gateway → backend for the developer Route) |
 
 ## How the OAuth Proxy Works
 
@@ -221,21 +234,36 @@ valid but can't `get` services in the namespace.
 ## Developer API Access
 
 External developers integrating with Soundcheck have no OpenShift cluster
-account, so they can't go through the oauth-proxy's browser login. Instead,
-`app-api-route.yaml` adds a second Route straight to the backend `Service`
-(`showroom-soundcheck-app:8000`), skipping `oauth-proxy` and the frontend
-entirely:
+account, so they can't go through the oauth-proxy's browser login. Rather
+than bolting a credential check onto the backend itself (which would force
+the oauth-proxy-authenticated browser UI to *also* start carrying an API key,
+just to prove it's still the trusted caller), machine traffic gets its own
+dedicated front door that mirrors the human one's shape:
 
 ```
-Internet → showroom-soundcheck-api Route (edge TLS) → backend Service :8000 → FastAPI
+Internet → showroom-soundcheck-api Route (edge TLS) → dev-api-gateway Service :8001 → backend Service :8000
 ```
 
-Access is gated by `X-API-Key` instead of an OpenShift login (see
-`api_key_guard` in `backend/soundcheck/main.py`), and only unlocks the path
-prefixes in `DEVELOPER_API_PATHS` (default: `/api/sessions`, `/api/groups`,
-`/api/check`) — the dashboard/cluster-config endpoints
-(`/api/workshops`, `/api/config/clusters`) stay unreachable even with a valid
-key.
+`dev-api-gateway-deployment.yaml` runs a small standalone reverse proxy
+(`backend/soundcheck/dev_api_gateway.py` -- same backend container image,
+different `command`, no DB/Redis/Babylon access) that:
+
+1. Validates `X-API-Key` against `DEVELOPER_API_KEYS` (constant-time compare).
+2. Only forwards paths under `DEVELOPER_API_PATHS` (default: `/api/sessions`,
+   `/api/groups`, `/api/check`) to the backend -- everything else, including
+   the dashboard/cluster-config endpoints (`/api/workshops`,
+   `/api/config/clusters`), gets a `404` from the gateway without ever
+   reaching the backend.
+3. Streams the request/response through as-is (including SSE, for live
+   session-progress streaming over `/api/sessions/{id}/stream`).
+
+The backend's own `api_key_guard` (`backend/soundcheck/main.py`) is a
+separate, pre-existing, unrelated feature (an optional `API_KEY` for
+mutating requests) that knows nothing about `DEVELOPER_API_KEYS`. The
+frontend doesn't carry any credential either -- `NetworkPolicy` already
+guarantees the backend is unreachable except via `frontend` or
+`dev-api-gateway` pods, so each front door can own its own auth scheme
+without the other needing to know it exists.
 
 **We deliberately did *not* use the oauth-proxy's `-skip-auth-regex` flag to
 bypass auth on a shared host/path instead.** `openshift/oauth-proxy` doesn't
@@ -248,14 +276,9 @@ entirely.
 
 ### Setup
 
-1. Set up the Secrets described above: `DEVELOPER_API_KEYS`
-   (`app-developer-api-key-secret.yaml`) for the external key(s), and
-   `API_KEY` (`app-secret.yaml`) + the frontend's `BACKEND_API_KEY` for the
-   browser UI's own calls to the same developer-exposed paths (the frontend
-   Deployment already reads `BACKEND_API_KEY` from `app-secret.yaml`'s
-   `API_KEY` key — just uncomment/set it there).
-2. `oc apply -f deploy/` (or re-apply after adding the secrets).
-3. Give each developer their own `DEVELOPER_API_KEYS` entry.
+1. Set up `DEVELOPER_API_KEYS` in `app-developer-api-key-secret.yaml` (one
+   key per external consumer).
+2. `oc apply -f deploy/` (or re-apply after adding the secret).
 
 ### Usage (external developer)
 

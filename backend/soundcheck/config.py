@@ -126,20 +126,27 @@ class Settings(BaseSettings):
     cors_origins: CommaSeparatedList = Field(default_factory=lambda: ["http://localhost:5173"])
     api_key: str = ""
 
-    # -- Developer API access (dedicated Route, bypasses the oauth-proxy) ---
-    # Distinct from `api_key` (the internal key the frontend proxy presents on
-    # behalf of the authenticated browser UI) so that revoking/rotating a
-    # developer's key never requires touching the internal one. Supports
-    # multiple comma-separated keys so a new key can be issued and the old one
-    # removed in a follow-up change, rather than a simultaneous swap.
+    # -- Developer API access -----------------------------------------------
+    # Consumed by the standalone `dev_api_gateway` process (its own Deployment,
+    # fronting the dedicated developer Route), *not* by this backend's own
+    # api_key_guard -- the two are deliberately decoupled so human UI traffic
+    # (authenticated by the oauth-proxy) and external machine traffic
+    # (authenticated by the gateway) never need to share a credential. See
+    # dev_api_gateway.py.
+    #
+    # Comma-separated keys, one per external consumer -- supports no-downtime
+    # rotation (add a new key, confirm it works, then remove the old one).
     developer_api_keys: CommaSeparatedListFiltered = Field(default_factory=list)
-    # Path prefixes a valid developer key (or the internal api_key) unlocks for
-    # *every* HTTP method, not just mutating ones. Deliberately excludes
+    # Path prefixes the gateway forwards to this backend; everything else gets
+    # a 404 from the gateway without ever reaching here. Deliberately excludes
     # /api/workshops (live multi-cluster Babylon K8s state) and
     # /api/config/clusters -- a leaked developer key can't reach those.
     developer_api_paths: CommaSeparatedListFiltered = Field(
         default_factory=lambda: ["/api/sessions", "/api/groups", "/api/check"]
     )
+    # Where dev_api_gateway.py forwards allowed requests. Mirrors the env var
+    # name already used by the frontend's own Node proxy for the same role.
+    backend_url: str = "http://localhost:8000"
     enable_docs: bool = True
 
     @field_validator("verify_ssl", "enable_docs", mode="before")
@@ -234,25 +241,6 @@ class Settings(BaseSettings):
                 "Set POSTGRES_PASSWORD or DATABASE_URL for production."
             )
 
-    def warn_developer_keys_without_internal_key(self) -> None:
-        """Warn if DEVELOPER_API_KEYS is set without the internal API_KEY.
-
-        Once ``developer_api_keys`` is non-empty, *every* method (including
-        GET) on the developer-exposed paths (``developer_api_paths``)
-        requires a valid key -- including requests proxied in from the
-        authenticated browser UI. Without an internal ``api_key`` for the
-        frontend proxy to present (mirrored to its own ``BACKEND_API_KEY`` env
-        var), the UI's own session/group pages would be locked out of their
-        own API.
-        """
-        if self.developer_api_keys and not self.api_key:
-            logger.warning(
-                "DEVELOPER_API_KEYS is set without API_KEY -- the browser UI will be locked "
-                "out of %s unless API_KEY is also set (and mirrored to the frontend's "
-                "BACKEND_API_KEY env var).",
-                ", ".join(self.developer_api_paths),
-            )
-
 
 settings = Settings()
 
@@ -274,6 +262,7 @@ CORS_ORIGINS = settings.cors_origins
 API_KEY = settings.api_key
 DEVELOPER_API_KEYS = settings.developer_api_keys
 DEVELOPER_API_PATHS = settings.developer_api_paths
+BACKEND_URL = settings.backend_url
 REDIS_URL = settings.redis_url
 ENABLE_DOCS = settings.enable_docs
 MAX_SSE_CONNECTIONS = settings.max_sse_connections
@@ -288,7 +277,3 @@ def get_async_db_url() -> str:
 
 def warn_default_credentials() -> None:
     settings.warn_default_credentials()
-
-
-def warn_developer_keys_without_internal_key() -> None:
-    settings.warn_developer_keys_without_internal_key()

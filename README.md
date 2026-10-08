@@ -152,9 +152,9 @@ npm run dev
 | `ALLOWED_URL_PATTERNS` | **required** | Comma-separated hostname globs for URL allowlist (e.g. `*.example.com,*.opentlc.com`) |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated CORS origins. A wildcard `*` is rejected at startup (unsafe combined with `allow_credentials=True`) |
 | `DEMO_TEAM_EMAILS` | _(empty)_ | Comma-separated emails treated as "Demo team" provisioners for the workshop "Provisioned by" filter (set in local `.env`; in OpenShift via `deploy/app-secret.yaml` — see `deploy/README.md`) |
-| `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests. Also the internal key the frontend's server-side proxy presents on behalf of the browser UI once `DEVELOPER_API_KEYS` is set (see below) |
-| `DEVELOPER_API_KEYS` | _(empty)_ | Comma-separated `X-API-Key` values for external developer integrations (distinct from `API_KEY`, independently rotatable). Intended for use via a dedicated Route that bypasses the oauth-proxy — see `deploy/README.md`'s **Developer API Access** section |
-| `DEVELOPER_API_PATHS` | `/api/sessions,/api/groups,/api/check` | Comma-separated path prefixes a valid `DEVELOPER_API_KEYS`/`API_KEY` key unlocks for *every* HTTP method (not just mutating). Deliberately excludes `/api/workshops` and `/api/config/clusters` |
+| `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests directly against the backend. Unrelated to `DEVELOPER_API_KEYS` below — the frontend and the dev-api-gateway don't use or need it |
+| `DEVELOPER_API_KEYS` | _(empty)_ | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated `X-API-Key` values for external developer integrations, each independently rotatable. See `deploy/README.md`'s **Developer API Access** section |
+| `DEVELOPER_API_PATHS` | `/api/sessions,/api/groups,/api/check` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated path prefixes the gateway forwards to the backend; everything else gets a `404` from the gateway. Deliberately excludes `/api/workshops` and `/api/config/clusters` |
 | `LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 | `ENVIRONMENT` | `development` | Deployment environment name. In any value other than `development`, startup fails closed if neither `POSTGRES_PASSWORD` nor `DATABASE_URL` is set (instead of silently using default credentials) |
 | `ENABLE_DOCS` | `true` | Whether to expose `/docs`, `/redoc`, and `/openapi.json` |
@@ -177,6 +177,7 @@ Cluster names are derived from filenames by stripping `.kubeconfig` (and any lea
 ```
 backend/soundcheck/
 ├── main.py                     # FastAPI entry point
+├── dev_api_gateway.py          # Standalone reverse-proxy app for external developer API access (own Deployment, same image)
 ├── config.py                   # Settings from env vars
 ├── database.py                 # Async SQLAlchemy session
 ├── models.py                   # SQLModel tables
@@ -316,9 +317,11 @@ See `deploy/` directory for Kubernetes/OpenShift manifests.
 
 Soundcheck's UI normally sits behind an OpenShift OAuth proxy, so API clients
 without a cluster account can't reach it through the usual browser-login
-flow. In OpenShift, a dedicated `showroom-soundcheck-api` Route bypasses the
-proxy entirely and talks straight to the backend, gated by an `X-API-Key`
-header instead of an OpenShift login:
+flow. Rather than making the backend (and by extension, the oauth-proxy-
+authenticated browser UI) aware of a second credential, a small standalone
+gateway process (`backend/soundcheck/dev_api_gateway.py`) fronts its own
+dedicated `showroom-soundcheck-api` Route, validates an `X-API-Key` header,
+and only then forwards the request to the backend:
 
 ```bash
 curl -H "X-API-Key: <your-key>" \
@@ -327,7 +330,8 @@ curl -H "X-API-Key: <your-key>" \
 
 Only `/api/sessions`, `/api/groups`, and `/api/check` are reachable this way
 (see `DEVELOPER_API_PATHS` above) — the Babylon/workshop dashboard endpoints
-stay unreachable even with a valid key. See `deploy/README.md`'s **Developer
+stay unreachable even with a valid key, and the backend itself has no
+knowledge of developer keys at all. See `deploy/README.md`'s **Developer
 API Access** section for setup and key-rotation instructions.
 
 ### Standalone URL Discovery Script

@@ -10,16 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .config import (
-    API_KEY,
-    CORS_ORIGINS,
-    DEVELOPER_API_KEYS,
-    DEVELOPER_API_PATHS,
-    ENABLE_DOCS,
-    LOG_FORMAT,
-    warn_default_credentials,
-    warn_developer_keys_without_internal_key,
-)
+from .config import API_KEY, CORS_ORIGINS, ENABLE_DOCS, LOG_FORMAT, warn_default_credentials
 from .database import async_session_factory
 from .routes import check, groups, health, sessions, workshops
 from .services import babylon_client, session_service
@@ -58,7 +49,6 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     warn_default_credentials()
-    warn_developer_keys_without_internal_key()
     await babylon_client._default_manager.init_clients_async()
     await orchestration_queue.connect()
     await checks_queue.connect()
@@ -109,53 +99,16 @@ async def request_id_middleware(request: Request, call_next):
     return response
 
 
-_PROBE_PATHS = frozenset({"/api/ping", "/api/health"})
-
-
-def _matches_developer_path(path: str) -> bool:
-    """Check whether ``path`` falls under one of the developer-exposed API path prefixes."""
-    return any(path == prefix or path.startswith(f"{prefix}/") for prefix in DEVELOPER_API_PATHS)
-
-
-def _is_valid_api_key(provided: str) -> bool:
-    """Constant-time check of ``provided`` against the internal key and any developer key."""
-    if not provided:
-        return False
-    if API_KEY and hmac.compare_digest(provided, API_KEY):
-        return True
-    return any(hmac.compare_digest(provided, key) for key in DEVELOPER_API_KEYS)
-
-
 @app.middleware("http")
 async def api_key_guard(request: Request, call_next):
-    """Gate API access behind ``X-API-Key``.
+    """Require X-API-Key header on mutating requests when API_KEY is set.
 
-    - ``/api/ping`` and ``/api/health`` are always exempt (hit directly by the
-      backend's own Kubernetes probes, which can't easily carry a header).
-    - On the developer-exposed path prefixes (``DEVELOPER_API_PATHS`` --
-      sessions/groups/check), *every* method requires a valid key (either the
-      internal ``API_KEY`` or one of ``DEVELOPER_API_KEYS``) once either is
-      configured. This is the subset intentionally reachable from the
-      standalone developer Route that bypasses the oauth-proxy.
-    - Everywhere else, behavior is unchanged from before: only mutating
-      methods require the internal ``API_KEY`` when it's set; GET/HEAD/OPTIONS
-      remain open at the app layer (protected by the oauth-proxy in front of
-      the browser UI).
+    Unrelated to external developer API access -- that's handled entirely by
+    the standalone ``dev_api_gateway`` process in front of its own Route,
+    which never forwards into this backend without its own key check having
+    already passed. This backend doesn't know or care about developer keys.
     """
-    path = request.url.path
-    if path in _PROBE_PATHS:
-        return await call_next(request)
-
     provided = request.headers.get("X-API-Key", "")
-
-    if _matches_developer_path(path) and (API_KEY or DEVELOPER_API_KEYS):
-        if not _is_valid_api_key(provided):
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Invalid or missing API key"},
-            )
-        return await call_next(request)
-
     if API_KEY and request.method not in ("GET", "HEAD", "OPTIONS") and not hmac.compare_digest(provided, API_KEY):
         return JSONResponse(
             status_code=401,

@@ -84,15 +84,47 @@ spec:
         - protocol: TCP
           port: 8000
 ---
-# Allow ingress to the backend directly from the OpenShift router, for the
-# dedicated developer-API Route (app-api-route.yaml) that bypasses oauth-proxy.
-# Additive to allow-frontend-to-app above (NetworkPolicies selecting the same
-# pods are OR'd together) -- mirrors allow-router-to-proxy but targets the
-# app pods on port 8000 instead of oauth-proxy on 4180.
+# Allow ingress to the dev-api-gateway from the OpenShift router, for the
+# dedicated developer-API Route (app-api-route.yaml) that bypasses
+# oauth-proxy. Mirrors allow-router-to-proxy but targets the dev-api-gateway
+# pods on port 8001 instead of oauth-proxy on 4180. The backend itself stays
+# unreachable from the router directly -- see allow-dev-api-gateway-to-app
+# below, which mirrors allow-frontend-to-app for this second, machine-traffic
+# entry point.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: allow-router-to-app
+  name: allow-router-to-dev-api-gateway
+  namespace: showroom-soundcheck
+  labels:
+    app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
+    app.kubernetes.io/part-of: showroom-soundcheck
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: ingress
+      ports:
+        - protocol: TCP
+          port: 8001
+---
+# Allow the dev-api-gateway to reach the backend on port 8000, once it's
+# validated a request's X-API-Key / path itself. Additive to
+# allow-frontend-to-app above (NetworkPolicies selecting the same pods are
+# OR'd together) -- the backend is otherwise unreachable from outside the
+# cluster, preserving the invariant that it only ever receives traffic that's
+# already passed through one of the two authenticating front doors
+# (oauth-proxy+frontend for humans, dev-api-gateway for machines).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dev-api-gateway-to-app
   namespace: showroom-soundcheck
   labels:
     app.kubernetes.io/name: showroom-soundcheck-app
@@ -105,9 +137,9 @@ spec:
     - Ingress
   ingress:
     - from:
-        - namespaceSelector:
+        - podSelector:
             matchLabels:
-              network.openshift.io/policy-group: ingress
+              app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
       ports:
         - protocol: TCP
           port: 8000

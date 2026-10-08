@@ -23,8 +23,6 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:8000}
       DEMO_TEAM_EMAILS: ${DEMO_TEAM_EMAILS:-}
       API_KEY: ${API_KEY:-}
-      DEVELOPER_API_KEYS: ${DEVELOPER_API_KEYS:-}
-      DEVELOPER_API_PATHS: ${DEVELOPER_API_PATHS:-}
       PYTHONPATH: /app
       UVICORN_RELOAD: "true"
       PYTHONUNBUFFERED: 1
@@ -37,6 +35,30 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+
+  # Reverse-proxy gateway for external developer API access -- same image as
+  # `backend`, different command, no DB/Redis/Babylon access needed. Mirrors
+  # the real deployment's Route(api) -> dev-api-gateway -> backend shape so
+  # this is testable locally: curl -H "X-API-Key: ..." localhost:8001/api/sessions
+  dev-api-gateway:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: showroom-soundcheck-dev-api-gateway
+    restart: unless-stopped
+    command: uvicorn soundcheck.dev_api_gateway:app --host 0.0.0.0 --port 8001 --reload
+    ports:
+      - "${DEV_API_GATEWAY_PORT:-8001}:8001"
+    environment:
+      BACKEND_URL: http://backend:8000
+      DEVELOPER_API_KEYS: ${DEVELOPER_API_KEYS:-}
+      DEVELOPER_API_PATHS: ${DEVELOPER_API_PATHS:-}
+      PYTHONPATH: /app
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - ./backend/soundcheck:/app/soundcheck:z
+    depends_on:
+      - backend
 
   frontend:
     image: node:22-alpine
