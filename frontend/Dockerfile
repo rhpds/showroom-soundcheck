@@ -9,7 +9,7 @@
 # ---------------------------------------------------------------------------
 # Stage 1: build SvelteKit frontend
 # ---------------------------------------------------------------------------
-FROM registry.access.redhat.com/ubi10/nodejs-22:latest AS build
+FROM registry.access.redhat.com/ubi10/nodejs-24:latest AS build
 
 USER 0
 WORKDIR /app
@@ -22,7 +22,7 @@ RUN npm run build
 # ---------------------------------------------------------------------------
 # Stage 2: Node.js runtime — static files + /api reverse proxy
 # ---------------------------------------------------------------------------
-FROM registry.access.redhat.com/ubi10/nodejs-22-minimal:latest
+FROM registry.access.redhat.com/ubi10/nodejs-24-minimal:latest
 
 WORKDIR /app
 
