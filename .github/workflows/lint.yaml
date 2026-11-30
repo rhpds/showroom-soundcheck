@@ -27,6 +27,30 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
 
+  backend-tests:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: backend
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 matches pyproject.toml's requires-python floor; 3.14 matches
+        # the runtime in Dockerfile's ubi10/python-314-minimal base image.
+        python-version: ["3.12", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: python -m pytest
+
   frontend:
     runs-on: ubuntu-24.04
     defaults:
