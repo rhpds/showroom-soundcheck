@@ -9,7 +9,7 @@
 # ---------------------------------------------------------------------------
 # Stage 1: compile native Python wheels
 # ---------------------------------------------------------------------------
-FROM registry.access.redhat.com/ubi10/python-312-minimal:latest AS builder
+FROM registry.access.redhat.com/ubi10/python-314-minimal:latest AS builder
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
@@ -28,7 +28,7 @@ RUN python -m pip install --upgrade pip setuptools wheel \
 # ---------------------------------------------------------------------------
 # Stage 2: runtime — FastAPI API server + SAQ workers
 # ---------------------------------------------------------------------------
-FROM registry.access.redhat.com/ubi10/python-312-minimal:latest
+FROM registry.access.redhat.com/ubi10/python-314-minimal:latest
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
