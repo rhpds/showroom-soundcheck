@@ -63,6 +63,12 @@ spec:
                 # Safe to apply before the secret exists -- DEVELOPER_API_KEYS
                 # simply stays unset (every request 401s) until it's created.
                 optional: true
+            - secretRef:
+                name: showroom-soundcheck-app-secrets
+                # For API_KEY only: the gateway strips the caller's developer
+                # key and substitutes this one upstream, so mutating requests
+                # pass the backend's api_key_guard. Unset API_KEY => no-op.
+                optional: true
           env:
             - name: BACKEND_URL
               value: "http://showroom-soundcheck-app:8000"

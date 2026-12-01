@@ -80,7 +80,7 @@ Update `stringData` values before deploying:
 | Key              | Description                                                                     |
 |------------------|----------------------------------------------------------------------------------|
 | DEMO_TEAM_EMAILS | Comma-separated emails treated as "Demo team" provisioners for the workshop dashboard's "Provisioned by" filter |
-| API_KEY          | Optional, pre-existing, and unrelated to developer API access below -- if set, required via `X-API-Key` for mutating requests made directly to the backend. Not used by the frontend or the dev-api-gateway. |
+| API_KEY          | Optional, pre-existing credential for the backend's own `api_key_guard` -- if set, required via `X-API-Key` for mutating requests made directly to the backend. Distinct from `DEVELOPER_API_KEYS`. The dev-api-gateway reads it so it can substitute it on the upstream hop (see [Developer API Access](#developer-api-access)); external developers never see or send it. |
 
 #### Developer API keys (`app-developer-api-key-secret.yaml`)
 
@@ -92,7 +92,7 @@ safe to `oc apply -f deploy/` before this file exists (every request will
 
 | Key                 | Description                                                                                   |
 |---------------------|------------------------------------------------------------------------------------------------|
-| DEVELOPER_API_KEYS  | Comma-separated keys for external developer integrations (one per consumer, generate with `openssl rand -hex 32`). Entirely separate from the internal `API_KEY` above. |
+| DEVELOPER_API_KEYS  | Comma-separated keys for external developer integrations (one per consumer, generate with `openssl rand -hex 32`). Entirely separate from the internal `API_KEY` above, and never forwarded to the backend. |
 
 ### ConfigMap (`app-configmap.yaml`)
 
@@ -254,16 +254,27 @@ different `command`, no DB/Redis/Babylon access) that:
    the dashboard/cluster-config endpoints (`/api/workshops`,
    `/api/config/clusters`), gets a `404` from the gateway without ever
    reaching the backend.
-3. Streams the request/response through as-is (including SSE, for live
+3. Strips the caller's `X-API-Key` and, when the backend has its own
+   `API_KEY` set, substitutes that on the upstream hop. The developer key is
+   never forwarded; without the swap the backend's `api_key_guard` would
+   reject every mutating developer request, since most exposed paths are
+   `POST`/`PATCH`/`DELETE`.
+4. Streams the request/response through as-is (including SSE, for live
    session-progress streaming over `/api/sessions/{id}/stream`).
 
 The backend's own `api_key_guard` (`backend/soundcheck/main.py`) is a
-separate, pre-existing, unrelated feature (an optional `API_KEY` for
-mutating requests) that knows nothing about `DEVELOPER_API_KEYS`. The
-frontend doesn't carry any credential either -- `NetworkPolicy` already
-guarantees the backend is unreachable except via `frontend` or
-`dev-api-gateway` pods, so each front door can own its own auth scheme
-without the other needing to know it exists.
+separate, pre-existing feature (an optional `API_KEY` for mutating requests)
+that knows nothing about `DEVELOPER_API_KEYS` -- the gateway bridges the two
+via the swap in step 3 rather than teaching the backend about developer
+keys. The frontend carries the same `API_KEY` for the same reason.
+`NetworkPolicy` already guarantees the backend is unreachable except via
+`frontend` or `dev-api-gateway` pods, so each front door owns its own
+external auth scheme without the other needing to know it exists.
+
+This gateway is **server-to-server only** and sets no CORS headers, so a
+browser calling the `api-` Route directly will fail preflight. Browser
+traffic belongs on the human Route, where the backend's `CORS_ORIGINS`
+applies.
 
 **We deliberately did *not* use the oauth-proxy's `-skip-auth-regex` flag to
 bypass auth on a shared host/path instead.** `openshift/oauth-proxy` doesn't
@@ -279,6 +290,10 @@ entirely.
 1. Set up `DEVELOPER_API_KEYS` in `app-developer-api-key-secret.yaml` (one
    key per external consumer).
 2. `oc apply -f deploy/` (or re-apply after adding the secret).
+
+If you also set `API_KEY` in `app-secret.yaml`, no extra step is needed
+here: the gateway already reads that secret and will start sending it
+upstream automatically.
 
 ### Usage (external developer)
 

@@ -23,6 +23,18 @@ feature and knows nothing about developer keys. Only requests whose path
 falls under ``DEVELOPER_API_PATHS`` are forwarded at all; everything else
 (e.g. ``/api/workshops``, ``/api/config/clusters``) gets a 404 here, without
 ever reaching the backend.
+
+Credential swap: the caller's developer key is stripped and never reaches
+the backend. When the backend has its own ``API_KEY`` set, the gateway
+substitutes it on the upstream hop -- otherwise ``api_key_guard`` would
+reject every mutating developer request (most of the exposed paths are
+POST/PATCH/DELETE), since the developer key is meaningless to the backend.
+
+This gateway is server-to-server only: it sets no CORS headers, so a browser
+calling this Route directly would fail preflight. Browser traffic belongs on
+the human Route (oauth-proxy -> frontend -> backend), which is where the
+backend's ``CORS_ORIGINS`` applies. ``OPTIONS`` is proxied only so that
+non-browser clients probing allowed methods behave sensibly.
 """
 
 import hmac
@@ -34,7 +46,7 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .config import BACKEND_URL, DEVELOPER_API_KEYS, DEVELOPER_API_PATHS
+from .config import API_KEY, BACKEND_URL, DEVELOPER_API_KEYS, DEVELOPER_API_PATHS
 
 logger = logging.getLogger(__name__)
 
@@ -101,13 +113,21 @@ async def proxy(full_path: str, request: Request) -> Response:
     if not _is_valid_developer_key(request.headers.get("X-API-Key", "")):
         return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
 
-    assert _client is not None  # set by lifespan before any request can arrive
+    if _client is None:  # pragma: no cover -- lifespan sets this before serving
+        logger.error("Gateway received a request before lifespan startup completed")
+        return JSONResponse(status_code=503, content={"detail": "Gateway not ready"})
+
+    # The developer's key is stripped above; swap in the backend's own key so
+    # mutating requests pass its api_key_guard. No-op when API_KEY is unset.
+    upstream_headers = [(k, v) for k, v in request.headers.items() if k.lower() not in _STRIP_REQUEST_HEADERS]
+    if API_KEY:
+        upstream_headers.append(("x-api-key", API_KEY))
 
     upstream_request = _client.build_request(
         request.method,
         path,
         params=request.query_params,
-        headers=[(k, v) for k, v in request.headers.items() if k.lower() not in _STRIP_REQUEST_HEADERS],
+        headers=upstream_headers,
         content=request.stream(),
     )
     try:
