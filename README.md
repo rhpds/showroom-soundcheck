@@ -17,8 +17,22 @@ podman compose up -d   # or: docker compose up -d
 | Frontend | http://localhost:5173 |
 | Backend API | http://localhost:8000 |
 | API docs | http://localhost:8000/docs |
+| Developer API gateway | http://localhost:8001 |
 | SAQ monitor | http://localhost:8080 |
 | SAQ monitor (embedded) | http://localhost:8000/monitor |
+
+The developer API gateway mirrors the deployed `Route -> dev-api-gateway ->
+backend` path for external (non-browser) clients. Compose gives it a
+throwaway key so it works immediately:
+
+```bash
+curl -H "X-API-Key: local-dev-key" http://localhost:8001/api/sessions
+```
+
+It only forwards `DEVELOPER_API_PATHS` (`/api/sessions`, `/api/groups`,
+`/api/check`); anything else — including `/api/workshops` — returns `404`
+from the gateway without reaching the backend. Override the key with
+`DEVELOPER_API_KEYS` in your `.env`. See [Developer API Access](deploy/README.md#developer-api-access).
 
 ---
 
@@ -152,8 +166,8 @@ npm run dev
 | `ALLOWED_URL_PATTERNS` | **required** | Comma-separated hostname globs for URL allowlist (e.g. `*.example.com,*.opentlc.com`) |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated CORS origins. A wildcard `*` is rejected at startup (unsafe combined with `allow_credentials=True`) |
 | `DEMO_TEAM_EMAILS` | _(empty)_ | Comma-separated emails treated as "Demo team" provisioners for the workshop "Provisioned by" filter (set in local `.env`; in OpenShift via `deploy/app-secret.yaml` — see `deploy/README.md`) |
-| `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests directly against the backend. Unrelated to `DEVELOPER_API_KEYS` below — the frontend and the dev-api-gateway don't use or need it |
-| `DEVELOPER_API_KEYS` | _(empty)_ | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated `X-API-Key` values for external developer integrations, each independently rotatable. See `deploy/README.md`'s **Developer API Access** section |
+| `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests directly against the backend. Distinct from `DEVELOPER_API_KEYS` below, but the dev-api-gateway reads it so it can substitute it on the upstream hop — without that, mutating developer requests would fail `api_key_guard`. External callers never see or send it |
+| `DEVELOPER_API_KEYS` | _(empty)_ | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated `X-API-Key` values for external developer integrations, each independently rotatable. Never forwarded to the backend. Compose defaults this to `local-dev-key` so the gateway is usable immediately; in OpenShift it comes from the developer-api-keys Secret. See `deploy/README.md`'s **Developer API Access** section |
 | `DEVELOPER_API_PATHS` | `/api/sessions,/api/groups,/api/check` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated path prefixes the gateway forwards to the backend; everything else gets a `404` from the gateway. Deliberately excludes `/api/workshops` and `/api/config/clusters` |
 | `LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 | `ENVIRONMENT` | `development` | Deployment environment name. In any value other than `development`, startup fails closed if neither `POSTGRES_PASSWORD` nor `DATABASE_URL` is set (instead of silently using default credentials) |
