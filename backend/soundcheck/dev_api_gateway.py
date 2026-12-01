@@ -46,13 +46,16 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .config import API_KEY, BACKEND_URL, DEVELOPER_API_KEYS, DEVELOPER_API_PATHS
+from .config import API_KEY, BACKEND_URL, DEVELOPER_API_KEYS, DEVELOPER_API_PATHS, MAX_SSE_CONNECTIONS
 
 logger = logging.getLogger(__name__)
 
 # Headers that shouldn't be forwarded as-is in either direction.
 _STRIP_REQUEST_HEADERS = {"host", "x-api-key", "content-length"}
 _STRIP_RESPONSE_HEADERS = {"content-encoding", "transfer-encoding", "content-length", "connection"}
+
+# Spare pool slots above MAX_SSE_CONNECTIONS for ordinary non-streaming calls.
+_POOL_HEADROOM = 50
 
 _client: httpx.AsyncClient | None = None
 
@@ -62,9 +65,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     global _client  # noqa: PLW0603
     # No read timeout: session/group SSE streams (/api/sessions/{id}/stream)
     # are long-lived and must not be killed by a client-side timeout here.
+    #
+    # Pool sizing: each in-flight SSE stream holds a pool slot for its whole
+    # lifetime, so the pool must outrun the backend's own SSE cap -- httpx
+    # defaults to max_connections=100, which would exhaust at half of
+    # MAX_SSE_CONNECTIONS (200) and surface as a misleading 502. The headroom
+    # covers ordinary non-streaming requests sharing the same pool.
     _client = httpx.AsyncClient(
         base_url=BACKEND_URL,
         timeout=httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0),
+        limits=httpx.Limits(
+            max_connections=MAX_SSE_CONNECTIONS + _POOL_HEADROOM,
+            max_keepalive_connections=20,
+        ),
     )
     logger.info("Developer API gateway started (backend=%s)", BACKEND_URL)
     yield
@@ -132,6 +145,12 @@ async def proxy(full_path: str, request: Request) -> Response:
     )
     try:
         upstream_response = await _client.send(upstream_request, stream=True)
+    except httpx.PoolTimeout:
+        # Gateway saturation, not a backend fault -- PoolTimeout is a
+        # TransportError subclass, so without this branch it would be
+        # reported as "Backend unreachable" and send triage the wrong way.
+        logger.warning("Connection pool exhausted; no slot for %s within the pool timeout", path)
+        return JSONResponse(status_code=503, content={"detail": "Gateway at capacity"})
     except httpx.TransportError:
         logger.exception("Failed to reach backend at %s%s", BACKEND_URL, path)
         return JSONResponse(status_code=502, content={"detail": "Backend unreachable"})
