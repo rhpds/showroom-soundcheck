@@ -13,11 +13,14 @@ metadata:
   namespace: showroom-soundcheck
   labels:
     app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
-    app.kubernetes.io/version: v1.5.0
+    app.kubernetes.io/version: v1.8.1
     app.kubernetes.io/part-of: showroom-soundcheck
     app.kubernetes.io/component: dev-api-gateway
 spec:
-  replicas: 1
+  # Two replicas: this Route is the sole entry point for all external
+  # developer traffic, and maxUnavailable: 0 can't give a zero-downtime
+  # rollout with a single replica.
+  replicas: 2
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -30,14 +33,14 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
-        app.kubernetes.io/version: v1.5.0
+        app.kubernetes.io/version: v1.8.1
         app.kubernetes.io/part-of: showroom-soundcheck
         app.kubernetes.io/component: dev-api-gateway
     spec:
       automountServiceAccountToken: false
       containers:
         - name: dev-api-gateway
-          image: quay.io/rhpds/showroom-soundcheck-backend:v1.5.0
+          image: quay.io/rhpds/showroom-soundcheck-backend:v1.8.1
           imagePullPolicy: IfNotPresent
           command:
             - uvicorn
