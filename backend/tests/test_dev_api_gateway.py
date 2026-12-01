@@ -53,7 +53,7 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> Upstream:
     """Wire a mock backend in behind the gateway, with a known key config."""
     up = Upstream()
     monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
-    monkeypatch.setattr(gw, "DEVELOPER_API_PATHS", ["/api/sessions", "/api/groups", "/api/check"])
+    monkeypatch.setattr(gw, "DEVELOPER_API_PATHS", ["/api/sessions", "/api/groups", "/api/check", "/api/health"])
     monkeypatch.setattr(gw, "API_KEY", "")
     monkeypatch.setattr(
         gw,
@@ -74,7 +74,7 @@ def client() -> httpx.AsyncClient:
 
 
 class TestPathScoping:
-    @pytest.mark.parametrize("path", ["/api/workshops", "/api/config/clusters", "/api/health", "/"])
+    @pytest.mark.parametrize("path", ["/api/workshops", "/api/config/clusters", "/api/config", "/"])
     async def test_out_of_scope_paths_404(self, upstream: Upstream, path: str) -> None:
         """Paths outside DEVELOPER_API_PATHS must never reach the backend --
         /api/workshops and /api/config/clusters expose live multi-cluster
@@ -95,13 +95,38 @@ class TestPathScoping:
 
     @pytest.mark.parametrize(
         "path",
-        ["/api/sessions", "/api/sessions/abc123", "/api/groups", "/api/groups/g1/run", "/api/check"],
+        [
+            "/api/sessions",
+            "/api/sessions/abc123",
+            "/api/sessions/abc123/summary",
+            "/api/groups",
+            "/api/groups/g1/run",
+            "/api/check",
+            "/api/health",
+        ],
     )
     async def test_in_scope_paths_forwarded(self, upstream: Upstream, path: str) -> None:
         async with client() as c:
             resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
         assert resp.status_code == 200
         assert upstream.last.url.path == path
+
+    async def test_health_is_forwarded_but_still_needs_a_key(self, upstream: Upstream) -> None:
+        """/api/health is the backend readiness probe for machine clients --
+        reachable, but not anonymous. The gateway's own /healthz is the
+        unauthenticated one."""
+        async with client() as c:
+            assert (await c.get("/api/health")).status_code == 401
+            assert (await c.get("/api/health", headers={"X-API-Key": DEV_KEY})).status_code == 200
+
+    async def test_summary_subpath_forwarded(self, upstream: Upstream) -> None:
+        """The polling endpoint CI hits on a loop -- covered explicitly since
+        it reaches the gateway via the /api/sessions prefix rather than an
+        entry of its own."""
+        async with client() as c:
+            resp = await c.get("/api/sessions/s1/summary", headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 200
+        assert upstream.last.url.path == "/api/sessions/s1/summary"
 
     @pytest.mark.parametrize("path", ["/api/sessions-private", "/api/sessionsX", "/api/groupsecret"])
     async def test_prefix_match_is_segment_aware(self, upstream: Upstream, path: str) -> None:
@@ -233,6 +258,39 @@ class TestForwarding:
         async with client() as c:
             resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
         assert "x-accel-buffering" not in resp.headers
+
+    async def test_async_job_headers_survive_the_proxy_hop(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """POST /api/sessions advertises its poll URL and interval via Location
+        and Retry-After. The gateway strips several hop-by-hop headers, so
+        pin that these two are not among them -- a CI client that loses them
+        silently falls back to hardcoded values.
+
+        Location stays relative: rewriting it to an absolute URL here would
+        bake in the gateway's own hostname.
+        """
+        up = Upstream(
+            httpx.Response(
+                201,
+                headers={
+                    "content-type": "application/json",
+                    "location": "/api/sessions/s1/summary",
+                    "retry-after": "5",
+                },
+                json={"session_id": "s1"},
+            )
+        )
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
+        monkeypatch.setattr(gw, "API_KEY", "")
+        monkeypatch.setattr(
+            gw,
+            "_client",
+            httpx.AsyncClient(transport=httpx.MockTransport(up.handler), base_url="http://backend:8000"),
+        )
+        async with client() as c:
+            resp = await c.post("/api/sessions", headers={"X-API-Key": DEV_KEY}, json={"urls": ["https://x/"]})
+        assert resp.status_code == 201
+        assert resp.headers["location"] == "/api/sessions/s1/summary"
+        assert resp.headers["retry-after"] == "5"
 
     async def test_content_encoding_stripped_since_httpx_decodes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """aiter_bytes() returns decoded bytes, so forwarding the upstream
