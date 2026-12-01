@@ -32,7 +32,11 @@ curl -H "X-API-Key: local-dev-key" http://localhost:8001/api/sessions
 It only forwards `DEVELOPER_API_PATHS` (`/api/sessions`, `/api/groups`,
 `/api/check`, `/api/health`); anything else — including `/api/workshops` —
 returns `404` from the gateway without reaching the backend. Override the key with
-`DEVELOPER_API_KEYS` in your `.env`. See [Developer API Access](deploy/README.md#developer-api-access).
+`DEVELOPER_API_KEYS` in your `.env`.
+
+See [Developer API Access](deploy/README.md#developer-api-access) for the
+deployed setup, and [Running a check from CI](deploy/README.md#running-a-check-from-ci)
+for the create/poll sequence a pipeline gate should use.
 
 ---
 

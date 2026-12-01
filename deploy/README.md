@@ -250,8 +250,8 @@ different `command`, no DB/Redis/Babylon access) that:
 
 1. Validates `X-API-Key` against `DEVELOPER_API_KEYS` (constant-time compare).
 2. Only forwards paths under `DEVELOPER_API_PATHS` (default: `/api/sessions`,
-   `/api/groups`, `/api/check`) to the backend -- everything else, including
-   the dashboard/cluster-config endpoints (`/api/workshops`,
+   `/api/groups`, `/api/check`, `/api/health`) to the backend -- everything
+   else, including the dashboard/cluster-config endpoints (`/api/workshops`,
    `/api/config/clusters`), gets a `404` from the gateway without ever
    reaching the backend.
 3. Strips the caller's `X-API-Key` and, when the backend has its own
@@ -301,6 +301,92 @@ upstream automatically.
 curl -H "X-API-Key: <your-key>" \
   https://api-showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com/api/sessions
 ```
+
+### Running a check from CI
+
+The intended shape for a pipeline gate (Tekton, GitHub Actions, Jenkins).
+All four endpoints below are inside `DEVELOPER_API_PATHS`.
+
+```
+1. GET  /api/health                  -> backend + Postgres + Redis ready?
+2. POST /api/sessions                -> 201, session_id + Location + Retry-After
+3. loop GET {Location}               -> until .terminal == true
+4. classify .status / .reason        -> exit 0 or 1
+```
+
+```bash
+GW=https://api-showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com
+KEY=<your-key>
+
+# Preflight. 503 => Postgres/Redis down, so checks could never run;
+# fail here rather than creating a session that can only time out.
+curl -sf "$GW/api/health" -H "X-API-Key: $KEY"
+
+# Create. Keep the response headers, not just the body.
+curl -s -D headers.txt -X POST "$GW/api/sessions" \
+  -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"urls":["https://showroom-a.../"],"name":"ci-run-42"}'
+# HTTP/1.1 201 Created
+# location: /api/sessions/<id>/summary      <- poll here (relative)
+# retry-after: 5                            <- first poll delay, seconds
+
+# Poll until terminal.
+curl -s "$GW/api/sessions/<id>/summary" -H "X-API-Key: $KEY"
+```
+
+**Poll `/summary`, not `GET /api/sessions/{id}`.** The latter returns the
+session plus every target *and* every result on each poll; for a 50-seat
+workshop that is a large payload several times a minute to read one field.
+`/summary` is a fixed size regardless of how many showrooms are involved --
+targets are tallied in SQL rather than returned. Measured on a 5-URL session:
+373 bytes versus 7178, and only the latter grows with seat count:
+
+```json
+{"session_id":"...","status":"completed","reason":"ok","terminal":true,
+ "counts":{"healthy":5,"unhealthy":0,"degraded":0,"error":0,
+           "provisioning":0,"pending":0,"running":0},"total":5, ...}
+```
+
+Fetch the full session once *after* the loop, only on failure, for the
+per-target error detail.
+
+**Exit on `terminal`, branch on `reason`.** `status` is binary
+(`completed`/`failed`) for the UI; `reason` says why, and different causes
+warrant different responses:
+
+| `reason` | Meaning | CI should |
+|---|---|---|
+| `ok` | every target healthy | pass |
+| `unhealthy` | reachable but unhealthy/degraded | **fail** -- a real problem |
+| `unresolved` | URL unreachable, or a GUID matched nothing | fail; check the input |
+| `not_ready` | targets still provisioning -- too early, not broken | retry later |
+| `timed_out` | abandoned mid-run by the stale-session sweep | retry |
+| `null` | not finished yet (`terminal` is `false`) | keep polling |
+
+Treating `timed_out` as a hard failure is the common mistake: the run was
+abandoned server-side after 10 minutes and proves nothing about the
+showrooms. `not_ready` only arises from the GUID/workshop/pool resolution
+path -- URL-only sessions never produce it.
+
+**Use polling, not SSE.** `/api/sessions/{id}/stream` works through the
+gateway, but it closes after an internal 600s cap *without* emitting a
+terminal event, so a client cannot distinguish "finished" from "gave up" --
+the worst failure mode for a gate, since it would pass a check that never
+completed. Sessions finish in seconds, so polling costs only a few requests.
+Stream alongside for live log output if you want, but take the verdict from a
+poll.
+
+**URLs are validated at `POST`, against `ALLOWED_URL_PATTERNS`.** A hostname
+outside the allowlist is rejected synchronously:
+
+```json
+{"detail": "URL hostname not in allowlist: https://example.com/"}
+```
+
+That is a `422` and means *the pipeline is misconfigured*, not that the
+showroom is unhealthy -- surface the `detail` string and don't retry. A URL
+your pipeline discovered perfectly correctly will still be rejected if its
+hostname isn't in this deployment's allowlist.
 
 ### Rotating a developer's key (no downtime)
 
