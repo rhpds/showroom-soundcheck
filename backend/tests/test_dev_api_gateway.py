@@ -1,0 +1,363 @@
+"""Unit tests for the external developer API gateway (dev_api_gateway.py).
+
+This module is the entire security boundary for external developer traffic:
+it decides what reaches the backend at all, and with which credential. The
+tests therefore focus on the boundary rather than on proxying mechanics --
+what's rejected, what's forwarded, and which headers cross the hop.
+
+Follows test_check_service_qa.py: httpx.MockTransport for the upstream (no
+real network), classes per behaviour under test, and docstrings that record
+*why* a behaviour is expected.
+
+The module reads its config into module-level constants at import time, so
+tests monkeypatch those constants rather than env vars -- same reason
+test_workshop_service_terminating.py patches the client instead of doing a
+K8s round-trip.
+"""
+
+import gzip
+import json
+
+import httpx
+import pytest
+
+from soundcheck import dev_api_gateway as gw
+
+DEV_KEY = "dev-key-abcdef"
+BACKEND_KEY = "backend-internal-key"
+
+
+class Upstream:
+    """Records what the gateway forwarded, and replies with a canned response."""
+
+    def __init__(self, response: httpx.Response | None = None) -> None:
+        self.requests: list[httpx.Request] = []
+        self._response = response or httpx.Response(200, json={"ok": True})
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return self._response
+
+    @property
+    def last(self) -> httpx.Request:
+        assert self.requests, "expected the gateway to forward a request upstream"
+        return self.requests[-1]
+
+    @property
+    def called(self) -> bool:
+        return bool(self.requests)
+
+
+@pytest.fixture
+def upstream(monkeypatch: pytest.MonkeyPatch) -> Upstream:
+    """Wire a mock backend in behind the gateway, with a known key config."""
+    up = Upstream()
+    monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
+    monkeypatch.setattr(gw, "DEVELOPER_API_PATHS", ["/api/sessions", "/api/groups", "/api/check"])
+    monkeypatch.setattr(gw, "API_KEY", "")
+    monkeypatch.setattr(
+        gw,
+        "_client",
+        httpx.AsyncClient(transport=httpx.MockTransport(up.handler), base_url="http://backend:8000"),
+    )
+    return up
+
+
+def client() -> httpx.AsyncClient:
+    """An HTTP client speaking to the gateway app itself (routing + handler)."""
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=gw.app), base_url="http://gateway")
+
+
+# ---------------------------------------------------------------------------
+# Path scoping
+# ---------------------------------------------------------------------------
+
+
+class TestPathScoping:
+    @pytest.mark.parametrize("path", ["/api/workshops", "/api/config/clusters", "/api/health", "/"])
+    async def test_out_of_scope_paths_404(self, upstream: Upstream, path: str) -> None:
+        """Paths outside DEVELOPER_API_PATHS must never reach the backend --
+        /api/workshops and /api/config/clusters expose live multi-cluster
+        Babylon state, so a leaked developer key must not reach them."""
+        async with client() as c:
+            resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 404
+        assert not upstream.called
+
+    async def test_path_check_precedes_key_check(self, upstream: Upstream) -> None:
+        """An out-of-scope path 404s even with no key at all, so the response
+        can't be used to probe which paths exist behind the gateway."""
+        async with client() as c:
+            with_key = await c.get("/api/workshops", headers={"X-API-Key": DEV_KEY})
+            without_key = await c.get("/api/workshops")
+        assert with_key.status_code == without_key.status_code == 404
+        assert not upstream.called
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/api/sessions", "/api/sessions/abc123", "/api/groups", "/api/groups/g1/run", "/api/check"],
+    )
+    async def test_in_scope_paths_forwarded(self, upstream: Upstream, path: str) -> None:
+        async with client() as c:
+            resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 200
+        assert upstream.last.url.path == path
+
+    @pytest.mark.parametrize("path", ["/api/sessions-private", "/api/sessionsX", "/api/groupsecret"])
+    async def test_prefix_match_is_segment_aware(self, upstream: Upstream, path: str) -> None:
+        """Matching is `== prefix or startswith(prefix + "/")`, not a bare
+        startswith -- otherwise a future /api/sessions-private route would be
+        silently exposed by the /api/sessions entry."""
+        async with client() as c:
+            resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 404
+        assert not upstream.called
+
+
+# ---------------------------------------------------------------------------
+# Key validation
+# ---------------------------------------------------------------------------
+
+
+class TestKeyValidation:
+    @pytest.mark.parametrize("headers", [{}, {"X-API-Key": ""}, {"X-API-Key": "wrong-key"}])
+    async def test_missing_or_invalid_key_401s(self, upstream: Upstream, headers: dict) -> None:
+        async with client() as c:
+            resp = await c.get("/api/sessions", headers=headers)
+        assert resp.status_code == 401
+        assert not upstream.called
+
+    async def test_no_configured_keys_rejects_everything(
+        self, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The gateway Deployment marks the developer-keys Secret optional, so
+        it can be applied before the Secret exists. In that window
+        DEVELOPER_API_KEYS is empty and the gateway must fail closed rather
+        than treat 'no keys configured' as 'no auth required'."""
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [])
+        async with client() as c:
+            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 401
+        assert not upstream.called
+
+    async def test_any_configured_key_is_accepted(self, upstream: Upstream, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Multiple keys are what make no-downtime rotation possible: old and
+        new must both work while consumers migrate."""
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", ["old-key", "new-key"])
+        async with client() as c:
+            for key in ("old-key", "new-key"):
+                assert (await c.get("/api/sessions", headers={"X-API-Key": key})).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Credential swap
+# ---------------------------------------------------------------------------
+
+
+class TestCredentialSwap:
+    async def test_developer_key_never_reaches_backend(self, upstream: Upstream) -> None:
+        """The developer key is meaningless to the backend and must not leak
+        past the gateway, even when no API_KEY is configured to replace it."""
+        async with client() as c:
+            await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+        assert DEV_KEY not in upstream.last.headers.values()
+        assert "x-api-key" not in upstream.last.headers
+
+    async def test_backend_api_key_substituted_when_set(
+        self, upstream: Upstream, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Without the swap the backend's api_key_guard would 401 every
+        mutating developer request, since most exposed paths are
+        POST/PATCH/DELETE."""
+        monkeypatch.setattr(gw, "API_KEY", BACKEND_KEY)
+        async with client() as c:
+            resp = await c.post("/api/sessions", headers={"X-API-Key": DEV_KEY}, json={"guids": ["abc"]})
+        assert resp.status_code == 200
+        assert upstream.last.headers["x-api-key"] == BACKEND_KEY
+
+    async def test_host_header_not_forwarded_verbatim(self, upstream: Upstream) -> None:
+        """The upstream Host must address the backend, not the public api-
+        Route hostname, or the backend would see a mismatched vhost."""
+        async with client() as c:
+            await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+        assert upstream.last.headers["host"] == "backend:8000"
+
+
+# ---------------------------------------------------------------------------
+# Request/response forwarding
+# ---------------------------------------------------------------------------
+
+
+class TestForwarding:
+    async def test_query_params_and_body_preserved(self, upstream: Upstream) -> None:
+        async with client() as c:
+            await c.post(
+                "/api/sessions?limit=5&pinned=true",
+                headers={"X-API-Key": DEV_KEY},
+                json={"guids": ["abc12"]},
+            )
+        assert dict(upstream.last.url.params) == {"limit": "5", "pinned": "true"}
+        assert json.loads(upstream.last.read()) == {"guids": ["abc12"]}
+
+    async def test_upstream_status_and_body_returned(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        up = Upstream(httpx.Response(201, json={"session_id": "s1"}))
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
+        monkeypatch.setattr(gw, "API_KEY", "")
+        monkeypatch.setattr(
+            gw,
+            "_client",
+            httpx.AsyncClient(transport=httpx.MockTransport(up.handler), base_url="http://backend:8000"),
+        )
+        async with client() as c:
+            resp = await c.post("/api/sessions", headers={"X-API-Key": DEV_KEY}, json={})
+        assert resp.status_code == 201
+        assert resp.json() == {"session_id": "s1"}
+
+    async def test_sse_responses_get_anti_buffering_headers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The developer Route adds an HAProxy hop the human path never had;
+        without these, live check progress can arrive batched."""
+        up = Upstream(httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"data: hello\n\n"))
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
+        monkeypatch.setattr(gw, "API_KEY", "")
+        monkeypatch.setattr(
+            gw,
+            "_client",
+            httpx.AsyncClient(transport=httpx.MockTransport(up.handler), base_url="http://backend:8000"),
+        )
+        async with client() as c:
+            resp = await c.get("/api/sessions/s1/stream", headers={"X-API-Key": DEV_KEY})
+        assert resp.headers["cache-control"] == "no-cache"
+        assert resp.headers["x-accel-buffering"] == "no"
+
+    async def test_non_sse_responses_do_not_get_anti_buffering_headers(self, upstream: Upstream) -> None:
+        async with client() as c:
+            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+        assert "x-accel-buffering" not in resp.headers
+
+    async def test_content_encoding_stripped_since_httpx_decodes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """aiter_bytes() returns decoded bytes, so forwarding the upstream
+        content-encoding would claim a compression that's no longer applied
+        and the client would fail to decode it."""
+        body = gzip.compress(b'{"ok": true}')
+        up = Upstream(
+            httpx.Response(
+                200,
+                headers={"content-type": "application/json", "content-encoding": "gzip"},
+                content=body,
+            )
+        )
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
+        monkeypatch.setattr(gw, "API_KEY", "")
+        monkeypatch.setattr(
+            gw,
+            "_client",
+            httpx.AsyncClient(transport=httpx.MockTransport(up.handler), base_url="http://backend:8000"),
+        )
+        async with client() as c:
+            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+        assert "content-encoding" not in resp.headers
+        assert resp.json() == {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Upstream failure handling
+# ---------------------------------------------------------------------------
+
+
+class TestUpstreamFailures:
+    async def _send_with_transport_error(self, monkeypatch: pytest.MonkeyPatch, exc: Exception) -> httpx.Response:
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise exc
+
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
+        monkeypatch.setattr(gw, "API_KEY", "")
+        monkeypatch.setattr(
+            gw,
+            "_client",
+            httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://backend:8000"),
+        )
+        async with client() as c:
+            return await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+
+    async def test_backend_unreachable_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        resp = await self._send_with_transport_error(monkeypatch, httpx.ConnectError("refused"))
+        assert resp.status_code == 502
+        assert resp.json()["detail"] == "Backend unreachable"
+
+    async def test_pool_exhaustion_returns_503_not_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """PoolTimeout is a TransportError subclass, so without its own branch
+        gateway saturation would be reported as a backend outage and point
+        triage at a healthy backend."""
+        resp = await self._send_with_transport_error(monkeypatch, httpx.PoolTimeout("no slot"))
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "Gateway at capacity"
+
+    async def test_missing_client_returns_503(self, upstream: Upstream, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Guarded with an explicit check rather than an assert, which `python
+        -O` would strip into an AttributeError on None."""
+        monkeypatch.setattr(gw, "_client", None)
+        async with client() as c:
+            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "Gateway not ready"
+
+
+# ---------------------------------------------------------------------------
+# Gateway's own endpoints
+# ---------------------------------------------------------------------------
+
+
+class TestGatewayEndpoints:
+    async def test_healthz_served_locally(self, upstream: Upstream) -> None:
+        """Probed by the Deployment's startup/readiness/liveness probes, so it
+        must answer without a key and without depending on the backend."""
+        async with client() as c:
+            resp = await c.get("/healthz")
+        assert resp.status_code == 200
+        assert resp.json() == {"status": "ok"}
+        assert not upstream.called
+
+    async def test_openapi_docs_disabled(self, upstream: Upstream) -> None:
+        """The gateway is internet-facing; it must not publish a schema."""
+        async with client() as c:
+            for path in ("/docs", "/redoc", "/openapi.json"):
+                assert (await c.get(path)).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+class TestMatchesDeveloperPath:
+    @pytest.mark.parametrize(
+        ("path", "expected"),
+        [
+            ("/api/sessions", True),
+            ("/api/sessions/", True),
+            ("/api/sessions/abc", True),
+            ("/api/sessionsabc", False),
+            ("/api/session", False),
+            ("/api/workshops", False),
+            ("", False),
+        ],
+    )
+    def test_matching(self, monkeypatch: pytest.MonkeyPatch, path: str, expected: bool) -> None:
+        monkeypatch.setattr(gw, "DEVELOPER_API_PATHS", ["/api/sessions"])
+        assert gw._matches_developer_path(path) is expected
+
+
+class TestIsValidDeveloperKey:
+    def test_empty_provided_key_rejected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", ["k"])
+        assert gw._is_valid_developer_key("") is False
+
+    def test_no_configured_keys_rejects(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [])
+        assert gw._is_valid_developer_key("anything") is False
+
+    def test_exact_match_required(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", ["secret-key"])
+        assert gw._is_valid_developer_key("secret-key") is True
+        assert gw._is_valid_developer_key("secret-ke") is False
+        assert gw._is_valid_developer_key("secret-keyy") is False
