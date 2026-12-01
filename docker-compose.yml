@@ -50,11 +50,17 @@ services:
     ports:
       - "${DEV_API_GATEWAY_PORT:-8001}:8001"
     environment:
-      BACKEND_URL: http://backend:8000
-      DEVELOPER_API_KEYS: ${DEVELOPER_API_KEYS:-}
-      DEVELOPER_API_PATHS: ${DEVELOPER_API_PATHS:-}
-      PYTHONPATH: /app
-      PYTHONUNBUFFERED: 1
+      # List form (no `=`) passes these through only when they're set in the
+      # host env, rather than handing the container an empty string. Empty
+      # happens to be safe today -- the config validator filters blanks and
+      # pydantic falls back to the default -- but that's an implementation
+      # detail of _split_comma_filtered, not something to depend on here.
+      - BACKEND_URL=http://backend:8000
+      - DEVELOPER_API_KEYS
+      - DEVELOPER_API_PATHS
+      - API_KEY
+      - PYTHONPATH=/app
+      - PYTHONUNBUFFERED=1
     volumes:
       - ./backend/soundcheck:/app/soundcheck:z
     depends_on:
