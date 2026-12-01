@@ -26,6 +26,15 @@ from soundcheck import dev_api_gateway as gw
 DEV_KEY = "dev-key-abcdef"
 BACKEND_KEY = "backend-internal-key"
 
+# The shipped default allowlist, parsed. Mirrors config.DEVELOPER_API_ENDPOINTS
+# so these tests exercise the contract we actually deploy.
+DEFAULT_RULES = [
+    ("GET", ("api", "health")),
+    ("POST", ("api", "sessions")),
+    ("GET", ("api", "sessions", "{session_id}")),
+    ("GET", ("api", "sessions", "{session_id}", "summary")),
+]
+
 
 class Upstream:
     """Records what the gateway forwarded, and replies with a canned response."""
@@ -53,7 +62,7 @@ def upstream(monkeypatch: pytest.MonkeyPatch) -> Upstream:
     """Wire a mock backend in behind the gateway, with a known key config."""
     up = Upstream()
     monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
-    monkeypatch.setattr(gw, "DEVELOPER_API_PATHS", ["/api/sessions", "/api/groups", "/api/check", "/api/health"])
+    monkeypatch.setattr(gw, "DEVELOPER_API_RULES", DEFAULT_RULES)
     monkeypatch.setattr(gw, "API_KEY", "")
     monkeypatch.setattr(
         gw,
@@ -74,11 +83,28 @@ def client() -> httpx.AsyncClient:
 
 
 class TestPathScoping:
-    @pytest.mark.parametrize("path", ["/api/workshops", "/api/config/clusters", "/api/config", "/"])
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/workshops",
+            "/api/config/clusters",
+            "/api/config",
+            "/api/ping",
+            "/api/check",
+            "/api/groups",
+            "/api/groups/g1",
+            "/api/groups/g1/stream",
+            "/api/sessions",  # list-all: enumerates every session in the system
+            "/api/sessions/workshop/jr2pja",
+            "/api/sessions/s1/stream",
+            "/",
+        ],
+    )
     async def test_out_of_scope_paths_404(self, upstream: Upstream, path: str) -> None:
-        """Paths outside DEVELOPER_API_PATHS must never reach the backend --
-        /api/workshops and /api/config/clusters expose live multi-cluster
-        Babylon state, so a leaked developer key must not reach them."""
+        """Only endpoints in the allowlist reach the backend. /api/workshops
+        and /api/config/clusters expose live multi-cluster Babylon state, and
+        GET /api/sessions enumerates every session regardless of who created
+        it -- a leaked developer key must reach none of them."""
         async with client() as c:
             resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
         assert resp.status_code == 404
@@ -94,20 +120,18 @@ class TestPathScoping:
         assert not upstream.called
 
     @pytest.mark.parametrize(
-        "path",
+        ("method", "path"),
         [
-            "/api/sessions",
-            "/api/sessions/abc123",
-            "/api/sessions/abc123/summary",
-            "/api/groups",
-            "/api/groups/g1/run",
-            "/api/check",
-            "/api/health",
+            ("GET", "/api/health"),
+            ("POST", "/api/sessions"),
+            ("GET", "/api/sessions/abc123"),
+            ("GET", "/api/sessions/abc123/summary"),
         ],
     )
-    async def test_in_scope_paths_forwarded(self, upstream: Upstream, path: str) -> None:
+    async def test_allowlisted_endpoints_forwarded(self, upstream: Upstream, method: str, path: str) -> None:
+        """The four endpoints a CI health gate needs, and only those."""
         async with client() as c:
-            resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
+            resp = await c.request(method, path, headers={"X-API-Key": DEV_KEY})
         assert resp.status_code == 200
         assert upstream.last.url.path == path
 
@@ -119,20 +143,104 @@ class TestPathScoping:
             assert (await c.get("/api/health")).status_code == 401
             assert (await c.get("/api/health", headers={"X-API-Key": DEV_KEY})).status_code == 200
 
-    async def test_summary_subpath_forwarded(self, upstream: Upstream) -> None:
-        """The polling endpoint CI hits on a loop -- covered explicitly since
-        it reaches the gateway via the /api/sessions prefix rather than an
-        entry of its own."""
+    @pytest.mark.parametrize("path", ["/api/sessions-private", "/api/sessionsX", "/api/healthz"])
+    async def test_similar_paths_do_not_match(self, upstream: Upstream, path: str) -> None:
+        """Segments compare exactly, so a route whose name merely starts with
+        an allowlisted one is not swept in."""
         async with client() as c:
-            resp = await c.get("/api/sessions/s1/summary", headers={"X-API-Key": DEV_KEY})
-        assert resp.status_code == 200
-        assert upstream.last.url.path == "/api/sessions/s1/summary"
+            resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 404
+        assert not upstream.called
 
-    @pytest.mark.parametrize("path", ["/api/sessions-private", "/api/sessionsX", "/api/groupsecret"])
-    async def test_prefix_match_is_segment_aware(self, upstream: Upstream, path: str) -> None:
-        """Matching is `== prefix or startswith(prefix + "/")`, not a bare
-        startswith -- otherwise a future /api/sessions-private route would be
-        silently exposed by the /api/sessions entry."""
+
+# ---------------------------------------------------------------------------
+# Method scoping
+# ---------------------------------------------------------------------------
+
+
+class TestMethodScoping:
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            ("DELETE", "/api/sessions/abc123"),  # hard-deletes the session
+            ("PATCH", "/api/sessions/abc123/pin"),
+            ("POST", "/api/sessions/abc123/clone"),
+            ("PUT", "/api/sessions"),
+            ("DELETE", "/api/health"),
+            ("POST", "/api/groups"),
+            ("DELETE", "/api/groups/g1"),
+        ],
+    )
+    async def test_disallowed_methods_404(self, upstream: Upstream, method: str, path: str) -> None:
+        """A method outside the allowlist must not reach the backend even when
+        the path itself is allowlisted -- DELETE /api/sessions/{id} previously
+        hard-deleted any session by ID, with no ownership check."""
+        async with client() as c:
+            resp = await c.request(method, path, headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 404
+        assert not upstream.called
+
+    async def test_method_rejection_is_404_not_405(self, upstream: Upstream) -> None:
+        """Deliberate deviation from OWASP's "405 for disallowed method": the
+        allowlist runs *before* the key check, so a 405 (and the Allow header
+        the backend sends with it) would tell an unauthenticated caller which
+        endpoints and methods exist."""
+        async with client() as c:
+            resp = await c.delete("/api/sessions/abc123", headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 404
+        assert "allow" not in resp.headers
+
+    async def test_head_follows_the_get_rule(self, upstream: Upstream) -> None:
+        """RFC 9110: HEAD is GET without a response body, so it matches a GET
+        rule -- and is rejected where no GET rule exists."""
+        async with client() as c:
+            assert (await c.head("/api/sessions/abc123", headers={"X-API-Key": DEV_KEY})).status_code == 200
+            assert (await c.head("/api/sessions", headers={"X-API-Key": DEV_KEY})).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Path-matching edge cases
+# ---------------------------------------------------------------------------
+
+
+class TestPathMatchingEdgeCases:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/sessions//summary",  # empty segment must not fill {session_id}
+            "/api/sessions/abc123/summary/extra",  # too many segments
+        ],
+    )
+    async def test_malformed_paths_404(self, upstream: Upstream, path: str) -> None:
+        async with client() as c:
+            resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
+        assert resp.status_code == 404
+        assert not upstream.called
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/sessions/../summary",
+            "/api/sessions/./summary",
+            "/api/health/..",
+        ],
+    )
+    def test_dot_segments_rejected_by_the_matcher(self, path: str) -> None:
+        """Tested against the matcher directly, not over HTTP: httpx resolves
+        dot-segments client-side ("." collapses to /api/sessions/summary), so
+        a request-level test would never exercise this branch.
+
+        It still matters -- Starlette percent-decodes scope["path"] without
+        normalising it, so a raw %2e%2e arrives at the gateway as "..".
+        """
+        assert gw._matches_developer_route("GET", path) is False
+
+    @pytest.mark.parametrize("path", ["/api/health/", "/api/sessions/abc123/"])
+    async def test_trailing_slash_404(self, upstream: Upstream, path: str) -> None:
+        """Starlette's router runs with redirect_slashes=True, so the backend
+        answers these with a 307 rather than the resource. Forwarding them
+        would relay a redirect whose Location carries the backend's
+        in-cluster host -- reject at the gateway instead."""
         async with client() as c:
             resp = await c.get(path, headers={"X-API-Key": DEV_KEY})
         assert resp.status_code == 404
@@ -148,7 +256,7 @@ class TestKeyValidation:
     @pytest.mark.parametrize("headers", [{}, {"X-API-Key": ""}, {"X-API-Key": "wrong-key"}])
     async def test_missing_or_invalid_key_401s(self, upstream: Upstream, headers: dict) -> None:
         async with client() as c:
-            resp = await c.get("/api/sessions", headers=headers)
+            resp = await c.get("/api/health", headers=headers)
         assert resp.status_code == 401
         assert not upstream.called
 
@@ -161,7 +269,7 @@ class TestKeyValidation:
         than treat 'no keys configured' as 'no auth required'."""
         monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [])
         async with client() as c:
-            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+            resp = await c.get("/api/health", headers={"X-API-Key": DEV_KEY})
         assert resp.status_code == 401
         assert not upstream.called
 
@@ -171,7 +279,7 @@ class TestKeyValidation:
         monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", ["old-key", "new-key"])
         async with client() as c:
             for key in ("old-key", "new-key"):
-                assert (await c.get("/api/sessions", headers={"X-API-Key": key})).status_code == 200
+                assert (await c.get("/api/health", headers={"X-API-Key": key})).status_code == 200
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +292,7 @@ class TestCredentialSwap:
         """The developer key is meaningless to the backend and must not leak
         past the gateway, even when no API_KEY is configured to replace it."""
         async with client() as c:
-            await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+            await c.get("/api/health", headers={"X-API-Key": DEV_KEY})
         assert DEV_KEY not in upstream.last.headers.values()
         assert "x-api-key" not in upstream.last.headers
 
@@ -204,7 +312,7 @@ class TestCredentialSwap:
         """The upstream Host must address the backend, not the public api-
         Route hostname, or the backend would see a mismatched vhost."""
         async with client() as c:
-            await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+            await c.get("/api/health", headers={"X-API-Key": DEV_KEY})
         assert upstream.last.headers["host"] == "backend:8000"
 
 
@@ -240,10 +348,16 @@ class TestForwarding:
 
     async def test_sse_responses_get_anti_buffering_headers(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The developer Route adds an HAProxy hop the human path never had;
-        without these, live check progress can arrive batched."""
+        without these, live check progress can arrive batched.
+
+        The SSE stream endpoints are not in the shipped allowlist, so this
+        adds a rule explicitly -- the response handling must stay correct for
+        any operator who does expose a streaming endpoint.
+        """
         up = Upstream(httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"data: hello\n\n"))
         monkeypatch.setattr(gw, "DEVELOPER_API_KEYS", [DEV_KEY])
         monkeypatch.setattr(gw, "API_KEY", "")
+        monkeypatch.setattr(gw, "DEVELOPER_API_RULES", [("GET", ("api", "sessions", "{session_id}", "stream"))])
         monkeypatch.setattr(
             gw,
             "_client",
@@ -256,7 +370,7 @@ class TestForwarding:
 
     async def test_non_sse_responses_do_not_get_anti_buffering_headers(self, upstream: Upstream) -> None:
         async with client() as c:
-            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+            resp = await c.get("/api/health", headers={"X-API-Key": DEV_KEY})
         assert "x-accel-buffering" not in resp.headers
 
     async def test_async_job_headers_survive_the_proxy_hop(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -312,7 +426,7 @@ class TestForwarding:
             httpx.AsyncClient(transport=httpx.MockTransport(up.handler), base_url="http://backend:8000"),
         )
         async with client() as c:
-            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+            resp = await c.get("/api/health", headers={"X-API-Key": DEV_KEY})
         assert "content-encoding" not in resp.headers
         assert resp.json() == {"ok": True}
 
@@ -335,7 +449,7 @@ class TestUpstreamFailures:
             httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://backend:8000"),
         )
         async with client() as c:
-            return await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+            return await c.get("/api/health", headers={"X-API-Key": DEV_KEY})
 
     async def test_backend_unreachable_returns_502(self, monkeypatch: pytest.MonkeyPatch) -> None:
         resp = await self._send_with_transport_error(monkeypatch, httpx.ConnectError("refused"))
@@ -355,7 +469,7 @@ class TestUpstreamFailures:
         -O` would strip into an AttributeError on None."""
         monkeypatch.setattr(gw, "_client", None)
         async with client() as c:
-            resp = await c.get("/api/sessions", headers={"X-API-Key": DEV_KEY})
+            resp = await c.get("/api/health", headers={"X-API-Key": DEV_KEY})
         assert resp.status_code == 503
         assert resp.json()["detail"] == "Gateway not ready"
 
@@ -387,22 +501,25 @@ class TestGatewayEndpoints:
 # ---------------------------------------------------------------------------
 
 
-class TestMatchesDeveloperPath:
+class TestMatchesDeveloperRoute:
     @pytest.mark.parametrize(
-        ("path", "expected"),
+        ("method", "path", "expected"),
         [
-            ("/api/sessions", True),
-            ("/api/sessions/", True),
-            ("/api/sessions/abc", True),
-            ("/api/sessionsabc", False),
-            ("/api/session", False),
-            ("/api/workshops", False),
-            ("", False),
+            ("GET", "/api/sessions/abc", True),
+            ("HEAD", "/api/sessions/abc", True),  # HEAD follows GET
+            ("GET", "/api/sessions", False),  # rule has 3 segments, not 2
+            ("GET", "/api/sessions/abc/summary", False),  # 4 segments
+            ("POST", "/api/sessions/abc", False),  # wrong method
+            ("DELETE", "/api/sessions/abc", False),
+            ("GET", "/api/sessions/", False),  # empty param segment
+            ("GET", "/api/sessionsabc", False),
+            ("GET", "/api/workshops", False),
+            ("GET", "", False),
         ],
     )
-    def test_matching(self, monkeypatch: pytest.MonkeyPatch, path: str, expected: bool) -> None:
-        monkeypatch.setattr(gw, "DEVELOPER_API_PATHS", ["/api/sessions"])
-        assert gw._matches_developer_path(path) is expected
+    def test_matching(self, monkeypatch: pytest.MonkeyPatch, method: str, path: str, expected: bool) -> None:
+        monkeypatch.setattr(gw, "DEVELOPER_API_RULES", [("GET", ("api", "sessions", "{session_id}"))])
+        assert gw._matches_developer_route(method, path) is expected
 
 
 class TestIsValidDeveloperKey:

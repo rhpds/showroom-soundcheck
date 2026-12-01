@@ -1,8 +1,11 @@
 """Unit tests for soundcheck.config.Settings."""
 
-import pytest
+import os
 
-from soundcheck.config import Settings, _derive_async_db_url
+import pytest
+from pydantic import ValidationError
+
+from soundcheck.config import Settings, _derive_async_db_url, parse_endpoint_rule
 
 # All env vars the Settings model reads. Cleared before every test so the
 # real host environment / repo-root .env file can't leak into results.
@@ -19,6 +22,7 @@ _ENV_VARS = (
     "CORS_ORIGINS",
     "API_KEY",
     "DEVELOPER_API_KEYS",
+    "DEVELOPER_API_ENDPOINTS",
     "DEVELOPER_API_PATHS",
     "BACKEND_URL",
     "ENABLE_DOCS",
@@ -60,7 +64,12 @@ class TestDefaults:
         assert s.cors_origins == ["http://localhost:5173"]
         assert s.api_key == ""
         assert s.developer_api_keys == []
-        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check", "/api/health"]
+        assert s.developer_api_endpoints == [
+            "GET:/api/health",
+            "POST:/api/sessions",
+            "GET:/api/sessions/{session_id}",
+            "GET:/api/sessions/{session_id}/summary",
+        ]
         assert s.backend_url == "http://localhost:8000"
         assert s.enable_docs is True
         assert s.redis_url == "redis://localhost:6379"
@@ -129,31 +138,97 @@ class TestDeveloperApiAccess:
         s = make_settings(monkeypatch, DEVELOPER_API_KEYS="key-one,,  ,key-two")
         assert s.developer_api_keys == ["key-one", "key-two"]
 
-    def test_developer_api_paths_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_developer_api_endpoints_default_is_exactly_the_ci_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Asserted as a set, not a membership check: an endpoint added to the
+        default must fail this test rather than slip in unnoticed. The default
+        is the external contract."""
         s = make_settings(monkeypatch)
-        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check", "/api/health"]
+        assert set(s.developer_api_endpoints) == {
+            "GET:/api/health",
+            "POST:/api/sessions",
+            "GET:/api/sessions/{session_id}",
+            "GET:/api/sessions/{session_id}/summary",
+        }
 
-    def test_developer_api_paths_default_includes_health(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Machine clients need a backend readiness probe before creating a
-        session; the gateway's own /healthz only proves the gateway is up."""
+    def test_developer_api_endpoints_default_excludes_destructive_and_group_routes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A developer key must not be able to delete sessions/groups, mutate
+        groups, or enumerate every session in the system."""
         s = make_settings(monkeypatch)
-        assert "/api/health" in s.developer_api_paths
+        joined = ",".join(s.developer_api_endpoints)
+        assert "DELETE:" not in joined
+        assert "PATCH:" not in joined
+        assert "/api/groups" not in joined
+        assert "/api/workshops" not in joined
+        assert "/api/config/clusters" not in joined
+        # GET /api/sessions (list-all) must not be present; the parameterised
+        # detail route is a different, longer entry.
+        assert "GET:/api/sessions" not in s.developer_api_endpoints
 
-    def test_developer_api_paths_excludes_sensitive_routes(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """/api/workshops exposes live multi-cluster Babylon state and
-        /api/config/clusters the cluster inventory -- a leaked developer key
-        must not reach either."""
-        s = make_settings(monkeypatch)
-        assert "/api/workshops" not in s.developer_api_paths
-        assert "/api/config/clusters" not in s.developer_api_paths
+    def test_developer_api_endpoints_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, DEVELOPER_API_ENDPOINTS="GET:/api/health")
+        assert s.developer_api_endpoints == ["GET:/api/health"]
 
-    def test_developer_api_paths_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        s = make_settings(monkeypatch, DEVELOPER_API_PATHS="/api/sessions")
-        assert s.developer_api_paths == ["/api/sessions"]
+    def test_developer_api_endpoints_whitespace_and_blanks_tolerated(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, DEVELOPER_API_ENDPOINTS=" GET:/api/health , ,POST:/api/sessions ")
+        assert s.developer_api_endpoints == ["GET:/api/health", "POST:/api/sessions"]
+
+    @pytest.mark.parametrize(
+        "entry",
+        [
+            "/api/sessions",  # no method -- the old prefix format
+            "GET /api/sessions",  # space instead of colon
+            "GET:api/sessions",  # path missing leading slash
+            "GET:/api/sessions/",  # trailing slash would only ever 307
+            "GET:/api/../sessions",  # dot-segment
+            "GET:/api//sessions",  # empty segment
+            "G3T:/api/sessions",  # non-alphabetic method
+            ":/api/sessions",  # empty method
+        ],
+    )
+    def test_malformed_endpoint_entry_fails_at_startup(self, monkeypatch: pytest.MonkeyPatch, entry: str) -> None:
+        """Fail the process rather than silently narrowing or widening what's
+        reachable -- a typo here is a security-relevant config error."""
+        with pytest.raises(ValidationError):
+            make_settings(monkeypatch, DEVELOPER_API_ENDPOINTS=entry)
+
+    def test_legacy_developer_api_paths_is_rejected(self) -> None:
+        """The format changed from prefixes to exact METHOD:/path entries.
+        Silently ignoring an operator's old override would widen the exposed
+        surface back to the code default without anyone noticing."""
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, "-c", "import soundcheck.config"],
+            env={**os.environ, "DEVELOPER_API_PATHS": "/api/sessions"},
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode != 0
+        assert "DEVELOPER_API_ENDPOINTS" in result.stderr
 
     def test_backend_url_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s = make_settings(monkeypatch, BACKEND_URL="http://showroom-soundcheck-app:8000")
         assert s.backend_url == "http://showroom-soundcheck-app:8000"
+
+
+class TestParseEndpointRule:
+    def test_splits_method_and_path_segments(self) -> None:
+        assert parse_endpoint_rule("GET:/api/sessions/{session_id}/summary") == (
+            "GET",
+            ("api", "sessions", "{session_id}", "summary"),
+        )
+
+    def test_method_is_uppercased_and_whitespace_stripped(self) -> None:
+        assert parse_endpoint_rule("  get : /api/health ") == ("GET", ("api", "health"))
+
+    def test_bare_root_path_is_rejected(self) -> None:
+        """No backend endpoint lives at "/", and it is indistinguishable from
+        a trailing-slash path, which can only ever 307."""
+        with pytest.raises(ValueError, match="must not end with"):
+            parse_endpoint_rule("GET:/")
 
 
 class TestDemoTeamEmails:
