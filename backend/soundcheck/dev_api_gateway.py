@@ -157,6 +157,13 @@ async def proxy(full_path: str, request: Request) -> Response:
 
     response_headers = {k: v for k, v in upstream_response.headers.items() if k.lower() not in _STRIP_RESPONSE_HEADERS}
 
+    # This Route adds a second HAProxy ingress hop that the human path never
+    # had. Tell it (and any intermediary) not to buffer event streams, or
+    # live check progress arrives in batches instead of per-event.
+    if upstream_response.headers.get("content-type", "").startswith("text/event-stream"):
+        response_headers["cache-control"] = "no-cache"
+        response_headers["x-accel-buffering"] = "no"
+
     async def forward_body() -> AsyncIterator[bytes]:
         try:
             async for chunk in upstream_response.aiter_bytes():
