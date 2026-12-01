@@ -33,10 +33,24 @@ Tekton Step → https://<gateway-host>/api/sessions   (X-API-Key)
               Soundcheck backend → async health checks
 ```
 
-The gateway only forwards `/api/sessions`, `/api/groups`, `/api/check` and
-`/api/health`. Anything else returns `404` **from the gateway**, without
-reaching the backend. Do not attempt to call `/api/workshops` or
-`/api/config/clusters`.
+The gateway forwards an **exact, method-aware allowlist** — by default only
+the four endpoints this Task needs:
+
+```
+GET  /api/health
+POST /api/sessions
+GET  /api/sessions/{session_id}
+GET  /api/sessions/{session_id}/summary
+```
+
+Anything else returns `404` **from the gateway**, without reaching the
+backend — including every `DELETE`/`PATCH`, all of `/api/groups`,
+`GET /api/sessions` (the list endpoint), `/api/sessions/{id}/stream`, and
+`/api/workshops`. A `404` on a path you expected to work usually means it
+isn't in the allowlist, not that the resource is missing.
+
+Trailing slashes are not matched (`/api/health/` → `404`), and a disallowed
+method returns `404` rather than `405`.
 
 ---
 

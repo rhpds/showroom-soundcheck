@@ -1,7 +1,7 @@
 ---
 # Reverse-proxy gateway fronting the dedicated developer-API Route
 # (app-api-route.yaml). Validates X-API-Key against DEVELOPER_API_KEYS and
-# only forwards the DEVELOPER_API_PATHS subset to the backend -- see
+# only forwards the DEVELOPER_API_ENDPOINTS allowlist to the backend -- see
 # backend/soundcheck/dev_api_gateway.py. Uses the *same* backend container
 # image as showroom-soundcheck-app and the SAQ workers, just a different
 # command (no DB/Redis/Babylon access needed, so no migrations, no
@@ -55,7 +55,7 @@ spec:
           envFrom:
             - configMapRef:
                 name: showroom-soundcheck-config
-                # Only DEVELOPER_API_PATHS (optional override) is relevant
+                # Only DEVELOPER_API_ENDPOINTS (optional override) is relevant
                 # here, but the configmap always exists alongside this
                 # Deployment, so no `optional: true` needed.
             - secretRef:

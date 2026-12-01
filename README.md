@@ -29,9 +29,11 @@ throwaway key so it works immediately:
 curl -H "X-API-Key: local-dev-key" http://localhost:8001/api/sessions
 ```
 
-It only forwards `DEVELOPER_API_PATHS` (`/api/sessions`, `/api/groups`,
-`/api/check`, `/api/health`); anything else — including `/api/workshops` —
-returns `404` from the gateway without reaching the backend. Override the key with
+It only forwards the exact `METHOD:/path` entries in
+`DEVELOPER_API_ENDPOINTS` — by default `GET /api/health`,
+`POST /api/sessions`, `GET /api/sessions/{id}` and its `/summary`. Anything
+else, including every `DELETE` and `GET /api/sessions` itself, returns `404`
+from the gateway without reaching the backend. Override the key with
 `DEVELOPER_API_KEYS` in your `.env`.
 
 See [Developer API Access](deploy/README.md#developer-api-access) for the
@@ -172,7 +174,7 @@ npm run dev
 | `DEMO_TEAM_EMAILS` | _(empty)_ | Comma-separated emails treated as "Demo team" provisioners for the workshop "Provisioned by" filter (set in local `.env`; in OpenShift via `deploy/app-secret.yaml` — see `deploy/README.md`) |
 | `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests directly against the backend. Distinct from `DEVELOPER_API_KEYS` below, but the dev-api-gateway reads it so it can substitute it on the upstream hop — without that, mutating developer requests would fail `api_key_guard`. External callers never see or send it |
 | `DEVELOPER_API_KEYS` | _(empty)_ | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated `X-API-Key` values for external developer integrations, each independently rotatable. Never forwarded to the backend. Compose defaults this to `local-dev-key` so the gateway is usable immediately; in OpenShift it comes from the developer-api-keys Secret. See `deploy/README.md`'s **Developer API Access** section |
-| `DEVELOPER_API_PATHS` | `/api/sessions,/api/groups,/api/check,/api/health` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated path prefixes the gateway forwards to the backend; everything else gets a `404` from the gateway. `/api/health` lets machine clients probe backend readiness (the gateway's own `/healthz` only proves the gateway is up). Deliberately excludes `/api/workshops` and `/api/config/clusters` |
+| `DEVELOPER_API_ENDPOINTS` | `GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated exact `METHOD:/path` entries the gateway forwards; everything else gets a `404`. Method-aware and closed by default — a new backend route is not exposed until added here. Malformed entries fail at startup. Replaced the prefix-based `DEVELOPER_API_PATHS`, which is now rejected |
 | `LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 | `ENVIRONMENT` | `development` | Deployment environment name. In any value other than `development`, startup fails closed if neither `POSTGRES_PASSWORD` nor `DATABASE_URL` is set (instead of silently using default credentials) |
 | `ENABLE_DOCS` | `true` | Whether to expose `/docs`, `/redoc`, and `/openapi.json` |
@@ -342,15 +344,20 @@ dedicated `showroom-soundcheck-api` Route, validates an `X-API-Key` header,
 and only then forwards the request to the backend:
 
 ```bash
-curl -H "X-API-Key: <your-key>" \
+curl -X POST -H "X-API-Key: <your-key>" -H "Content-Type: application/json" \
+  -d '{"urls":["https://showroom-.../"]}' \
   https://api-showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com/api/sessions
 ```
 
-Only `/api/sessions`, `/api/groups`, `/api/check`, and `/api/health` are reachable this way
-(see `DEVELOPER_API_PATHS` above) — the Babylon/workshop dashboard endpoints
-stay unreachable even with a valid key, and the backend itself has no
-knowledge of developer keys at all. See `deploy/README.md`'s **Developer
-API Access** section for setup and key-rotation instructions.
+`DEVELOPER_API_ENDPOINTS` is an exact, method-aware allowlist — by default
+just `GET /api/health`, `POST /api/sessions`, `GET /api/sessions/{id}` and
+its `/summary`. Every `DELETE` and `PATCH`, the whole `/api/groups` surface,
+`GET /api/sessions` (which lists every session) and the Babylon/workshop
+dashboard endpoints stay unreachable even with a valid key. Adding a route
+to the backend does **not** expose it. The backend itself has no knowledge
+of developer keys at all. See `deploy/README.md`'s
+[The exposed contract](deploy/README.md#the-exposed-contract) for the full
+table, and **Developer API Access** for setup and key rotation.
 
 ### Standalone URL Discovery Script
 

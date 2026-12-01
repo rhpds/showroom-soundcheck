@@ -20,7 +20,7 @@ Human:   Internet → Route (edge TLS)        → Service :4180 → oauth-proxy 
                                                                         → backend :8000 ← FastAPI API server
                                                                               ↑
 Machine: Internet → Route (edge TLS, api- host) → Service :8001 → dev-api-gateway :8001 ← validates X-API-Key ─┘
-                                                                     (scoped to DEVELOPER_API_PATHS)
+                                                                  (scoped to DEVELOPER_API_ENDPOINTS)
 
 backend ──┬──→ postgres :5432  (session/group/check data)
            └──→ redis :6379     (SAQ task queue + pub/sub events)
@@ -111,7 +111,7 @@ Shared by the backend and both workers:
 | BABYLON_CATALOG_URLS      | (JSON)  | JSON map of cluster→catalog URL              |
 | BABYLON_DEFAULT_CLUSTERS  | (JSON, empty → all configured) | JSON array of clusters pre-selected on the workshop dashboard's cluster filter |
 | CORS_ORIGINS              | (empty → localhost default in app) | Comma-separated browser origins allowed to call the API (no `*`) |
-| DEVELOPER_API_PATHS       | `/api/sessions,/api/groups,/api/check,/api/health` | Optional override. Also consumed by `dev-api-gateway` (shares this ConfigMap) -- path prefixes it forwards to the backend; everything else gets a 404 from the gateway |
+| DEVELOPER_API_ENDPOINTS   | see [Developer API Access](#developer-api-access) | Optional override. Also consumed by `dev-api-gateway` (shares this ConfigMap) -- exact `METHOD:/path` entries it forwards to the backend; everything else gets a 404 from the gateway. Malformed entries fail at startup |
 
 ### Updating Image Tags
 
@@ -249,11 +249,10 @@ Internet → showroom-soundcheck-api Route (edge TLS) → dev-api-gateway Servic
 different `command`, no DB/Redis/Babylon access) that:
 
 1. Validates `X-API-Key` against `DEVELOPER_API_KEYS` (constant-time compare).
-2. Only forwards paths under `DEVELOPER_API_PATHS` (default: `/api/sessions`,
-   `/api/groups`, `/api/check`, `/api/health`) to the backend -- everything
-   else, including the dashboard/cluster-config endpoints (`/api/workshops`,
-   `/api/config/clusters`), gets a `404` from the gateway without ever
-   reaching the backend.
+2. Only forwards requests matching an exact `DEVELOPER_API_ENDPOINTS` entry --
+   method *and* path. Everything else gets a `404` from the gateway without
+   ever reaching the backend. See [The exposed contract](#the-exposed-contract)
+   below.
 3. Strips the caller's `X-API-Key` and, when the backend has its own
    `API_KEY` set, substitutes that on the upstream hop. The developer key is
    never forwarded; without the swap the backend's `api_key_guard` would
@@ -275,6 +274,57 @@ This gateway is **server-to-server only** and sets no CORS headers, so a
 browser calling the `api-` Route directly will fail preflight. Browser
 traffic belongs on the human Route, where the backend's `CORS_ORIGINS`
 applies.
+
+### The exposed contract
+
+`DEVELOPER_API_ENDPOINTS` is an **exact, method-aware allowlist**, not a set
+of path prefixes. A developer key reaches these four endpoints and nothing
+else:
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/health` | backend readiness preflight |
+| `POST` | `/api/sessions` | create a check session |
+| `GET` | `/api/sessions/{session_id}` | full detail, for failure reporting |
+| `GET` | `/api/sessions/{session_id}/summary` | the polling endpoint |
+
+Deliberately **not** exposed, despite living under the same paths:
+
+| Method | Path | Why not |
+|---|---|---|
+| `DELETE` | `/api/sessions/{id}` | hard-deletes any session by ID; no ownership check |
+| `PATCH` | `/api/sessions/{id}/pin` | mutates UI state |
+| `POST` | `/api/sessions/{id}/clone` | not needed by any machine client |
+| `GET` | `/api/sessions` | lists **every** session in the system |
+| `GET` | `/api/sessions/{id}/stream` | SSE; see the polling guidance below |
+| *(all)* | `/api/groups/...` | create/delete/mutate groups |
+| `GET` | `/api/workshops`, `/api/config/clusters` | live multi-cluster Babylon state |
+
+**Matching rules.** Paths compare segment by segment. A `{name}` segment
+matches exactly one non-empty segment. Trailing slashes do **not** match --
+Starlette's router answers those with a 307 rather than the resource, so
+forwarding one would only relay a redirect carrying the backend's in-cluster
+host. `HEAD` is matched against the `GET` rule (RFC 9110). Dot-segments are
+rejected outright.
+
+**Rejections are `404`, never `405`**, even when only the method is wrong.
+OWASP's REST guidance suggests 405 for a disallowed method, but that assumes
+the allowlist sits behind authentication. Here it runs *before* the key
+check, so a 405 -- and the `Allow` header the backend sends with it -- would
+tell an unauthenticated caller exactly which endpoints and methods exist.
+This is a deliberate deviation.
+
+**Adding a backend route does not expose it.** The allowlist is closed by
+default, so widening it is a deliberate config change that someone reviews.
+If you add an entry, it is a security decision: prefer the narrowest
+method+path that does the job.
+
+> **Known gap.** `GET /api/sessions/{id}` returns `resource_metadata`, which
+> for a GUID-resolved session includes the requester's email, who ordered the
+> environment, and its stated purpose. A developer key issued for
+> health-checking can therefore read that for any session whose ID it knows.
+> Tekton needs this endpoint, so scoping alone cannot close it; redaction is
+> tracked separately. URL-only sessions carry none of this metadata.
 
 **We deliberately did *not* use the oauth-proxy's `-skip-auth-regex` flag to
 bypass auth on a shared host/path instead.** `openshift/oauth-proxy` doesn't
@@ -305,7 +355,8 @@ curl -H "X-API-Key: <your-key>" \
 ### Running a check from CI
 
 The intended shape for a pipeline gate (Tekton, GitHub Actions, Jenkins).
-All four endpoints below are inside `DEVELOPER_API_PATHS`.
+These are exactly the four endpoints in the default
+`DEVELOPER_API_ENDPOINTS` allowlist.
 
 ```
 1. GET  /api/health                  -> backend + Postgres + Redis ready?

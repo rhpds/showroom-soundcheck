@@ -63,8 +63,10 @@ services:
       # there it comes from the developer-api-keys Secret.
       DEVELOPER_API_KEYS: ${DEVELOPER_API_KEYS:-local-dev-key}
       # Spelled out rather than left to the config default, so the exposed
-      # surface is visible here next to the key that unlocks it.
-      DEVELOPER_API_PATHS: ${DEVELOPER_API_PATHS:-/api/sessions,/api/groups,/api/check,/api/health}
+      # surface is visible here next to the key that unlocks it. Exact
+      # METHOD:/path entries -- a prefix no longer grants everything beneath
+      # it, so adding a backend route does not publish it to developer keys.
+      DEVELOPER_API_ENDPOINTS: ${DEVELOPER_API_ENDPOINTS:-GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary}
       # Matches the backend service's API_KEY so the credential swap is
       # exercised locally: the gateway strips the caller's developer key and
       # substitutes this one, which is what lets mutating requests through
