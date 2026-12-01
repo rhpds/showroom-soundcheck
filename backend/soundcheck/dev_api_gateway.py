@@ -19,10 +19,15 @@ This keeps the two trust domains fully decoupled:
   the frontend (see NetworkPolicy).
 
 The backend's own ``api_key_guard`` (``main.py``) is unrelated to this
-feature and knows nothing about developer keys. Only requests whose path
-falls under ``DEVELOPER_API_PATHS`` are forwarded at all; everything else
-(e.g. ``/api/workshops``, ``/api/config/clusters``) gets a 404 here, without
-ever reaching the backend.
+feature and knows nothing about developer keys. Only requests matching an
+exact ``DEVELOPER_API_ENDPOINTS`` entry -- method *and* path -- are
+forwarded at all; everything else (e.g. ``/api/workshops``, any ``DELETE``,
+the whole ``/api/groups`` surface) gets a 404 here, without ever reaching
+the backend.
+
+The allowlist is exact rather than prefix-based so the external contract
+is closed by default: adding a route to the backend does **not** expose it.
+Widening the surface is a deliberate config change, which is the point.
 
 Credential swap: the caller's developer key is stripped and never reaches
 the backend. When the backend has its own ``API_KEY`` set, the gateway
@@ -46,7 +51,7 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .config import API_KEY, BACKEND_URL, DEVELOPER_API_KEYS, DEVELOPER_API_PATHS, MAX_SSE_CONNECTIONS
+from .config import API_KEY, BACKEND_URL, DEVELOPER_API_KEYS, DEVELOPER_API_RULES, MAX_SSE_CONNECTIONS
 
 logger = logging.getLogger(__name__)
 
@@ -100,9 +105,43 @@ async def healthz() -> dict:
     return {"status": "ok"}
 
 
-def _matches_developer_path(path: str) -> bool:
-    """Check whether ``path`` falls under one of the developer-exposed API path prefixes."""
-    return any(path == prefix or path.startswith(f"{prefix}/") for prefix in DEVELOPER_API_PATHS)
+def _request_segments(path: str) -> tuple[str, ...]:
+    """Split a request path into segments for exact template matching.
+
+    Deliberately does **not** filter empty segments: dropping them would let
+    ``/api/sessions//summary`` match ``/api/sessions/{id}/summary`` with an
+    empty id. Nor does it tolerate a trailing slash -- Starlette's router runs
+    with redirect_slashes=True, so ``/api/health/`` 307s rather than matching,
+    and forwarding it would only produce a redirect carrying the backend's
+    in-cluster host.
+    """
+    return tuple(path.split("/")[1:]) if path.startswith("/") else tuple(path.split("/"))
+
+
+def _matches_developer_route(method: str, path: str) -> bool:
+    """Check ``method`` + ``path`` against the exact endpoint allowlist.
+
+    A ``{name}`` rule segment matches exactly one non-empty request segment.
+    HEAD is matched against GET rules, per RFC 9110 (HEAD is GET without a
+    response body).
+    """
+    segments = _request_segments(path)
+    if any(seg in (".", "..") for seg in segments):
+        # scope["path"] is percent-decoded, so %2e%2e arrives as ".." and is
+        # never normalised away. Reject outright rather than reasoning about
+        # what the backend would do with it.
+        return False
+
+    effective = "GET" if method == "HEAD" else method
+    for rule_method, rule_segments in DEVELOPER_API_RULES:
+        if rule_method != effective or len(rule_segments) != len(segments):
+            continue
+        if all(
+            (rs.startswith("{") and rs.endswith("}") and seg != "") or rs == seg
+            for rs, seg in zip(rule_segments, segments, strict=True)
+        ):
+            return True
+    return False
 
 
 def _is_valid_developer_key(provided: str) -> bool:
@@ -114,13 +153,22 @@ def _is_valid_developer_key(provided: str) -> bool:
 
 @app.api_route(
     "/{full_path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
+    # No OPTIONS: this gateway is server-to-server and sets no CORS headers,
+    # so forwarding preflight would only produce a response a browser then
+    # rejects. See the module docstring.
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"],
 )
 async def proxy(full_path: str, request: Request) -> Response:
     """Validate the request, then stream it through to the real backend."""
     path = f"/{full_path}"
 
-    if not _matches_developer_path(path):
+    if not _matches_developer_route(request.method, path):
+        # 404, not 405, even when only the method is wrong. OWASP's REST
+        # guidance suggests 405 for a disallowed method, but that assumes the
+        # allowlist sits behind authentication -- here it runs *before* the
+        # key check, so a 405 (and the backend's accompanying Allow header)
+        # would tell an unauthenticated caller exactly which endpoints and
+        # methods exist. Deliberate deviation; don't "fix" it to 405.
         return JSONResponse(status_code=404, content={"detail": "Not found"})
 
     if not _is_valid_developer_key(request.headers.get("X-API-Key", "")):

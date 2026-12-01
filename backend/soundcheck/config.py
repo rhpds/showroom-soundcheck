@@ -10,6 +10,7 @@ re-exported here so existing call sites (``from .config import X`` /
 """
 
 import logging
+import os
 from typing import Annotated, Any, ClassVar
 
 from pydantic import BeforeValidator, Field, ValidationInfo, field_validator
@@ -52,6 +53,46 @@ def _split_comma_filtered(value: Any) -> Any:
 CommaSeparatedList = Annotated[list[str], NoDecode, BeforeValidator(_split_comma)]
 CommaSeparatedListFiltered = Annotated[list[str], NoDecode, BeforeValidator(_split_comma_filtered)]
 LowercasedEmailSet = Annotated[frozenset[str], NoDecode, BeforeValidator(_split_comma_lower)]
+
+# A parsed developer-API allowlist entry: (HTTP method, path template segments).
+EndpointRule = tuple[str, tuple[str, ...]]
+
+
+def parse_endpoint_rule(entry: str) -> EndpointRule:
+    """Parse a ``"METHOD:/path/template"`` allowlist entry.
+
+    Returns ``(METHOD, segments)`` where ``segments`` splits the path on ``/``
+    with the leading empty element dropped. A ``{name}`` segment is a path
+    parameter matching exactly one non-empty segment at request time.
+
+    Raises ValueError on anything malformed, so bad config fails at startup
+    rather than silently narrowing (or widening) what's reachable.
+    """
+    method, sep, path = entry.partition(":")
+    if not sep:
+        raise ValueError(f"developer API endpoint must be 'METHOD:/path', got {entry!r}")
+
+    method = method.strip().upper()
+    path = path.strip()
+    if not method.isalpha():
+        raise ValueError(f"developer API endpoint has an invalid HTTP method: {entry!r}")
+    if not path.startswith("/"):
+        raise ValueError(f"developer API endpoint path must start with '/', got {entry!r}")
+    if path.endswith("/"):
+        # Starlette's router has redirect_slashes=True, so a trailing-slash
+        # request 307s rather than matching. Allowing one here would forward a
+        # request that can only redirect -- and the redirect Location would
+        # carry the backend's in-cluster host. Match exactly instead.
+        # This also rejects a bare "/", which no backend endpoint uses.
+        raise ValueError(f"developer API endpoint path must not end with '/', got {entry!r}")
+
+    segments = tuple(path.split("/")[1:])
+    if any(seg in (".", "..") for seg in segments):
+        raise ValueError(f"developer API endpoint path must not contain '.' or '..': {entry!r}")
+    if any(seg == "" for seg in segments):
+        raise ValueError(f"developer API endpoint path must not contain empty segments: {entry!r}")
+
+    return method, segments
 
 
 def _derive_async_db_url(db_url: str | None) -> str:
@@ -137,18 +178,32 @@ class Settings(BaseSettings):
     # Comma-separated keys, one per external consumer -- supports no-downtime
     # rotation (add a new key, confirm it works, then remove the old one).
     developer_api_keys: CommaSeparatedListFiltered = Field(default_factory=list)
-    # Path prefixes the gateway forwards to this backend; everything else gets
-    # a 404 from the gateway without ever reaching here. Deliberately excludes
-    # /api/workshops (live multi-cluster Babylon K8s state) and
-    # /api/config/clusters -- a leaked developer key can't reach those.
+    # Exact endpoints the gateway forwards to this backend, as
+    # "METHOD:/path/template" entries. Everything else gets a 404 from the
+    # gateway without ever reaching here.
     #
-    # /api/health is included so machine clients can check the *backend* is
-    # serving before creating a session. The gateway's own /healthz only
-    # proves the gateway is up, which is the less useful half. It reports
-    # Postgres/Redis reachability and nothing about their location or
-    # credentials, so it discloses nothing a developer key shouldn't see.
-    developer_api_paths: CommaSeparatedListFiltered = Field(
-        default_factory=lambda: ["/api/sessions", "/api/groups", "/api/check", "/api/health"]
+    # Deliberately an exact allowlist rather than path prefixes: a prefix
+    # grants every current *and future* route beneath it, so adding a backend
+    # route would silently publish it to every external key with no review
+    # step. Closed by default is the property worth having here -- exposing a
+    # new endpoint should be a deliberate config change someone signs off.
+    #
+    # The default is exactly what a CI health gate needs:
+    #   GET  /api/health                      backend readiness preflight
+    #   POST /api/sessions                    create a check session
+    #   GET  /api/sessions/{id}               full detail (failure reporting)
+    #   GET  /api/sessions/{id}/summary       the polling endpoint
+    #
+    # Notably absent: every DELETE/PATCH, the whole /api/groups surface,
+    # GET /api/sessions (lists every session in the system), /api/workshops
+    # and /api/config/clusters (live multi-cluster Babylon state).
+    developer_api_endpoints: CommaSeparatedListFiltered = Field(
+        default_factory=lambda: [
+            "GET:/api/health",
+            "POST:/api/sessions",
+            "GET:/api/sessions/{session_id}",
+            "GET:/api/sessions/{session_id}/summary",
+        ]
     )
     # Where dev_api_gateway.py forwards allowed requests. Mirrors the env var
     # name already used by the frontend's own Node proxy for the same role.
@@ -180,6 +235,18 @@ class Settings(BaseSettings):
                 "CORS_ORIGINS must not contain '*' (wildcard is unsafe with allow_credentials=True). "
                 "Set explicit origin(s) instead, e.g. CORS_ORIGINS=https://my-frontend.example.com"
             )
+        return v
+
+    @field_validator("developer_api_endpoints", mode="after")
+    @classmethod
+    def _validate_developer_api_endpoints(cls, v: list[str]) -> list[str]:
+        """Parse every entry at startup so malformed config fails the process.
+
+        A typo here would otherwise surface as a silently unreachable (or
+        unexpectedly reachable) endpoint at request time.
+        """
+        for entry in v:
+            parse_endpoint_rule(entry)
         return v
 
     # -- Redis / queues --------------------------------------------------
@@ -248,6 +315,18 @@ class Settings(BaseSettings):
             )
 
 
+if os.environ.get("DEVELOPER_API_PATHS"):
+    # Replaced by DEVELOPER_API_ENDPOINTS, which is an exact METHOD:/path
+    # allowlist rather than path prefixes. Reject rather than ignore: silently
+    # dropping an operator's override would widen the exposed surface back to
+    # the code default without anyone noticing.
+    raise RuntimeError(
+        "DEVELOPER_API_PATHS is no longer supported -- use DEVELOPER_API_ENDPOINTS instead. "
+        "The format changed from path prefixes to exact 'METHOD:/path' entries, e.g. "
+        "DEVELOPER_API_ENDPOINTS='GET:/api/health,POST:/api/sessions'. "
+        "A prefix no longer grants every route beneath it."
+    )
+
 settings = Settings()
 
 # ---------------------------------------------------------------------------
@@ -267,7 +346,10 @@ LOG_FORMAT = settings.log_format
 CORS_ORIGINS = settings.cors_origins
 API_KEY = settings.api_key
 DEVELOPER_API_KEYS = settings.developer_api_keys
-DEVELOPER_API_PATHS = settings.developer_api_paths
+DEVELOPER_API_ENDPOINTS = settings.developer_api_endpoints
+# Pre-parsed for the gateway's per-request matcher -- parsing strings on every
+# request would be wasteful and would move config errors to request time.
+DEVELOPER_API_RULES: list[EndpointRule] = [parse_endpoint_rule(e) for e in settings.developer_api_endpoints]
 BACKEND_URL = settings.backend_url
 REDIS_URL = settings.redis_url
 ENABLE_DOCS = settings.enable_docs
