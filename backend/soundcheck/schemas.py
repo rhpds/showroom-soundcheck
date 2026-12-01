@@ -70,6 +70,7 @@ class SessionPublic(BaseModel):
     babylon_cluster: str
     display_label: str
     status: str
+    reason: SessionReason | None = None
     pinned: bool
     created_at: datetime
     completed_at: datetime | None
@@ -122,6 +123,40 @@ class SessionDetail(BaseModel):
     session: SessionPublic
     targets: list[TargetPublic]
     results: list[CheckResultPublic]
+
+
+class SessionTargetCounts(BaseModel):
+    """Tally of a session's targets by status."""
+
+    healthy: int = 0
+    unhealthy: int = 0
+    degraded: int = 0
+    error: int = 0
+    provisioning: int = 0
+    pending: int = 0
+    running: int = 0
+
+
+class SessionSummary(BaseModel):
+    """Fixed-size session verdict, for polling by machine clients.
+
+    Deliberately excludes the target and result arrays: a CI pipeline polling
+    every few seconds only needs the verdict, and SessionDetail grows with
+    the number of showrooms (a 50-seat workshop returns 50 targets plus every
+    result on each poll). `terminal` saves clients re-deriving the set of
+    finished states.
+    """
+
+    session_id: str
+    name: str
+    display_label: str
+    status: str
+    reason: SessionReason | None = None
+    terminal: bool
+    counts: SessionTargetCounts
+    total: int
+    created_at: datetime
+    completed_at: datetime | None
 
 
 class SessionListItem(BaseModel):

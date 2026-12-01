@@ -19,6 +19,8 @@ from ..schemas import (
     SessionCreate,
     SessionDetail,
     SessionListItem,
+    SessionSummary,
+    SessionTargetCounts,
     SessionUpdate,
     StatusResponse,
 )
@@ -108,6 +110,34 @@ async def get_or_create_workshop_session(
     if created:
         await queue.enqueue("run_session_checks", session_id=sid, request_id=request.state.request_id, timeout=900)
     return CheckRedirectResponse(session_id=sid)
+
+
+@router.get("/{session_id}/summary", response_model=SessionSummary)
+async def get_session_summary(session_id: str, db: DbSession):
+    """Fixed-size session verdict, for polling by machine clients.
+
+    Registered before GET /{session_id} so "summary" isn't swallowed as a
+    session_id by the broader route.
+
+    Unlike that endpoint, the response size doesn't grow with the number of
+    showrooms -- targets are tallied in SQL rather than returned -- so a CI
+    pipeline can poll this every few seconds at constant cost.
+    """
+    cs, counts = await session_service.fetch_session_summary(db, session_id)
+    if not cs:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return SessionSummary(
+        session_id=cs.session_id,
+        name=cs.name,
+        display_label=cs.display_label,
+        status=cs.status,
+        reason=cs.reason,
+        terminal=cs.status in ("completed", "failed"),
+        counts=SessionTargetCounts(**counts),
+        total=sum(counts.values()),
+        created_at=cs.created_at,
+        completed_at=cs.completed_at,
+    )
 
 
 @router.get("/{session_id}", response_model=SessionDetail)

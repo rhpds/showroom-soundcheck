@@ -138,6 +138,25 @@ async def get_or_create_session_for_workshop_guid(
     return sid, True
 
 
+async def fetch_session_summary(db: AsyncSession, sid: str) -> tuple[CheckSession | None, dict[str, int]]:
+    """Load a session plus a GROUP BY tally of its targets by status.
+
+    The polling counterpart to fetch_session_data: aggregates in the database
+    rather than loading every target and result row, so repeated polls cost
+    the same whether the session has 2 showrooms or 500.
+    """
+    cs = (await db.execute(select(CheckSession).where(CheckSession.session_id == sid))).scalars().first()
+    if not cs:
+        return None, {}
+
+    rows = await db.execute(
+        select(SessionTarget.status, func.count())  # type: ignore[arg-type]
+        .where(SessionTarget.session_id == sid)
+        .group_by(SessionTarget.status)  # type: ignore[arg-type]
+    )
+    return cs, {status: count for status, count in rows.all()}
+
+
 async def fetch_session_data(db: AsyncSession, sid: str) -> dict:
     """Load session, targets, and results from DB."""
     session_q = select(CheckSession).where(CheckSession.session_id == sid)
