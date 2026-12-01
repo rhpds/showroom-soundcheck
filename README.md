@@ -30,8 +30,8 @@ curl -H "X-API-Key: local-dev-key" http://localhost:8001/api/sessions
 ```
 
 It only forwards `DEVELOPER_API_PATHS` (`/api/sessions`, `/api/groups`,
-`/api/check`); anything else — including `/api/workshops` — returns `404`
-from the gateway without reaching the backend. Override the key with
+`/api/check`, `/api/health`); anything else — including `/api/workshops` —
+returns `404` from the gateway without reaching the backend. Override the key with
 `DEVELOPER_API_KEYS` in your `.env`. See [Developer API Access](deploy/README.md#developer-api-access).
 
 ---
@@ -168,7 +168,7 @@ npm run dev
 | `DEMO_TEAM_EMAILS` | _(empty)_ | Comma-separated emails treated as "Demo team" provisioners for the workshop "Provisioned by" filter (set in local `.env`; in OpenShift via `deploy/app-secret.yaml` — see `deploy/README.md`) |
 | `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests directly against the backend. Distinct from `DEVELOPER_API_KEYS` below, but the dev-api-gateway reads it so it can substitute it on the upstream hop — without that, mutating developer requests would fail `api_key_guard`. External callers never see or send it |
 | `DEVELOPER_API_KEYS` | _(empty)_ | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated `X-API-Key` values for external developer integrations, each independently rotatable. Never forwarded to the backend. Compose defaults this to `local-dev-key` so the gateway is usable immediately; in OpenShift it comes from the developer-api-keys Secret. See `deploy/README.md`'s **Developer API Access** section |
-| `DEVELOPER_API_PATHS` | `/api/sessions,/api/groups,/api/check` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated path prefixes the gateway forwards to the backend; everything else gets a `404` from the gateway. Deliberately excludes `/api/workshops` and `/api/config/clusters` |
+| `DEVELOPER_API_PATHS` | `/api/sessions,/api/groups,/api/check,/api/health` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated path prefixes the gateway forwards to the backend; everything else gets a `404` from the gateway. `/api/health` lets machine clients probe backend readiness (the gateway's own `/healthz` only proves the gateway is up). Deliberately excludes `/api/workshops` and `/api/config/clusters` |
 | `LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 | `ENVIRONMENT` | `development` | Deployment environment name. In any value other than `development`, startup fails closed if neither `POSTGRES_PASSWORD` nor `DATABASE_URL` is set (instead of silently using default credentials) |
 | `ENABLE_DOCS` | `true` | Whether to expose `/docs`, `/redoc`, and `/openapi.json` |
@@ -342,7 +342,7 @@ curl -H "X-API-Key: <your-key>" \
   https://api-showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com/api/sessions
 ```
 
-Only `/api/sessions`, `/api/groups`, and `/api/check` are reachable this way
+Only `/api/sessions`, `/api/groups`, `/api/check`, and `/api/health` are reachable this way
 (see `DEVELOPER_API_PATHS` above) — the Babylon/workshop dashboard endpoints
 stay unreachable even with a valid key, and the backend itself has no
 knowledge of developer keys at all. See `deploy/README.md`'s **Developer

@@ -141,8 +141,14 @@ class Settings(BaseSettings):
     # a 404 from the gateway without ever reaching here. Deliberately excludes
     # /api/workshops (live multi-cluster Babylon K8s state) and
     # /api/config/clusters -- a leaked developer key can't reach those.
+    #
+    # /api/health is included so machine clients can check the *backend* is
+    # serving before creating a session. The gateway's own /healthz only
+    # proves the gateway is up, which is the less useful half. It reports
+    # Postgres/Redis reachability and nothing about their location or
+    # credentials, so it discloses nothing a developer key shouldn't see.
     developer_api_paths: CommaSeparatedListFiltered = Field(
-        default_factory=lambda: ["/api/sessions", "/api/groups", "/api/check"]
+        default_factory=lambda: ["/api/sessions", "/api/groups", "/api/check", "/api/health"]
     )
     # Where dev_api_gateway.py forwards allowed requests. Mirrors the env var
     # name already used by the frontend's own Node proxy for the same role.

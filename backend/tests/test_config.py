@@ -60,7 +60,7 @@ class TestDefaults:
         assert s.cors_origins == ["http://localhost:5173"]
         assert s.api_key == ""
         assert s.developer_api_keys == []
-        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check"]
+        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check", "/api/health"]
         assert s.backend_url == "http://localhost:8000"
         assert s.enable_docs is True
         assert s.redis_url == "redis://localhost:6379"
@@ -131,7 +131,21 @@ class TestDeveloperApiAccess:
 
     def test_developer_api_paths_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s = make_settings(monkeypatch)
-        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check"]
+        assert s.developer_api_paths == ["/api/sessions", "/api/groups", "/api/check", "/api/health"]
+
+    def test_developer_api_paths_default_includes_health(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Machine clients need a backend readiness probe before creating a
+        session; the gateway's own /healthz only proves the gateway is up."""
+        s = make_settings(monkeypatch)
+        assert "/api/health" in s.developer_api_paths
+
+    def test_developer_api_paths_excludes_sensitive_routes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """/api/workshops exposes live multi-cluster Babylon state and
+        /api/config/clusters the cluster inventory -- a leaked developer key
+        must not reach either."""
+        s = make_settings(monkeypatch)
+        assert "/api/workshops" not in s.developer_api_paths
+        assert "/api/config/clusters" not in s.developer_api_paths
 
     def test_developer_api_paths_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s = make_settings(monkeypatch, DEVELOPER_API_PATHS="/api/sessions")

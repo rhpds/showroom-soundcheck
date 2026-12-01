@@ -111,7 +111,7 @@ Shared by the backend and both workers:
 | BABYLON_CATALOG_URLS      | (JSON)  | JSON map of cluster→catalog URL              |
 | BABYLON_DEFAULT_CLUSTERS  | (JSON, empty → all configured) | JSON array of clusters pre-selected on the workshop dashboard's cluster filter |
 | CORS_ORIGINS              | (empty → localhost default in app) | Comma-separated browser origins allowed to call the API (no `*`) |
-| DEVELOPER_API_PATHS       | `/api/sessions,/api/groups,/api/check` | Optional override. Also consumed by `dev-api-gateway` (shares this ConfigMap) -- path prefixes it forwards to the backend; everything else gets a 404 from the gateway |
+| DEVELOPER_API_PATHS       | `/api/sessions,/api/groups,/api/check,/api/health` | Optional override. Also consumed by `dev-api-gateway` (shares this ConfigMap) -- path prefixes it forwards to the backend; everything else gets a 404 from the gateway |
 
 ### Updating Image Tags
 
