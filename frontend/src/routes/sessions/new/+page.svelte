@@ -87,11 +87,11 @@
 			tabindex="-1"
 		>
 			<div class="pf-v6-c-alert__icon">
-				<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"
-					><path
+				<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+					<path
 						d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-					/></svg
-				>
+					/>
+				</svg>
 			</div>
 			<h4 class="pf-v6-c-alert__title">{error}</h4>
 		</div>
@@ -116,9 +116,9 @@
 								placeholder="e.g. Summit Day 1"
 							/>
 						</span>
-						<span class="pf-v6-c-form__helper-text"
-							>A friendly name to identify this check later</span
-						>
+						<span class="pf-v6-c-form__helper-text">
+							A friendly name to identify this check later
+						</span>
 					</div>
 
 					<div class="pf-v6-c-form__group">
@@ -128,8 +128,7 @@
 								id="urls"
 								bind:value={checkForm.urls}
 								placeholder="https://showroom-abc12.apps.cluster.example.com"
-								rows="3"
-							></textarea>
+								rows="3"></textarea>
 						</span>
 						<span class="pf-v6-c-form__helper-text">One URL per line</span>
 					</div>
@@ -148,12 +147,11 @@
 								id="ws-guids"
 								bind:value={checkForm.workshop_guids}
 								placeholder="e.g. 4b8cfg"
-								rows="2"
-							></textarea>
+								rows="2"></textarea>
 						</span>
-						<span class="pf-v6-c-form__helper-text"
-							>One per line · accepts Workshop or SelfPacedLab GUIDs</span
-						>
+						<span class="pf-v6-c-form__helper-text">
+							One per line · accepts Workshop or SelfPacedLab GUIDs
+						</span>
 					</div>
 
 					<div class="pf-v6-c-form__group">

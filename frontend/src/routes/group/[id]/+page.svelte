@@ -316,11 +316,11 @@
 		<div class="pf-v6-u-text-align-center pf-v6-u-mt-2xl">
 			<div class="pf-v6-c-alert pf-m-danger pf-m-inline pf-v6-u-mb-md" role="alert">
 				<div class="pf-v6-c-alert__icon">
-					<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"
-						><path
+					<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+						<path
 							d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-						/></svg
-					>
+						/>
+					</svg>
 				</div>
 				<h4 class="pf-v6-c-alert__title">{loadError}</h4>
 			</div>
@@ -330,11 +330,11 @@
 		{#if error}
 			<div class="pf-v6-c-alert pf-m-danger pf-m-inline pf-v6-u-mb-md" role="alert">
 				<div class="pf-v6-c-alert__icon">
-					<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"
-						><path
+					<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+						<path
 							d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-						/></svg
-					>
+						/>
+					</svg>
 				</div>
 				<h4 class="pf-v6-c-alert__title">{error}</h4>
 			</div>
@@ -342,11 +342,11 @@
 
 		{#if streamFailed}
 			<div class="group-stream-notice" role="status">
-				<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"
-					><path
+				<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+					<path
 						d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-					/></svg
-				>
+					/>
+				</svg>
 				<span>Live updates paused.</span>
 				<button
 					class="pf-v6-c-button pf-m-link pf-m-inline pf-m-sm"
@@ -377,8 +377,10 @@
 						<button
 							class="pf-v6-c-button pf-m-link pf-m-sm"
 							type="button"
-							onclick={() => (editingName = false)}>Cancel</button
+							onclick={() => (editingName = false)}
 						>
+							Cancel
+						</button>
 					</form>
 				{:else}
 					<div class="group-header__title-group">
@@ -393,11 +395,11 @@
 							}}
 							aria-label="Edit name"
 						>
-							<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"
-								><path
+							<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+								<path
 									d="M12.146 1.146a.5.5 0 0 1 .708 0l2 2a.5.5 0 0 1 0 .708l-9.5 9.5a.5.5 0 0 1-.233.131l-3 1a.5.5 0 0 1-.632-.632l1-3a.5.5 0 0 1 .131-.233l9.5-9.5ZM11.207 4L12 3.207 12.793 4 12 4.793 11.207 4Zm-.414 1.414L3.5 12.707l-.293.879.879-.293L11.379 6 10.793 5.414Z"
-								/></svg
-							>
+								/>
+							</svg>
 						</button>
 					</div>
 				{/if}
@@ -405,11 +407,11 @@
 
 			<div class="group-header__meta">
 				{#if data.group.babylon_cluster}
-					<span class="pf-v6-c-label pf-m-compact"
-						><span class="pf-v6-c-label__content"
-							><span class="pf-v6-c-label__text">{data.group.babylon_cluster}</span></span
-						></span
-					>
+					<span class="pf-v6-c-label pf-m-compact">
+						<span class="pf-v6-c-label__content">
+							<span class="pf-v6-c-label__text">{data.group.babylon_cluster}</span>
+						</span>
+					</span>
 				{/if}
 			</div>
 		</div>

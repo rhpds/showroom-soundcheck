@@ -52,8 +52,10 @@
 				class="pf-v6-c-button pf-m-link pf-m-sm"
 				href="/session/{activeSessionId}"
 				target="_blank"
-				rel="noopener noreferrer">Open full page ↗</a
+				rel="noopener noreferrer"
 			>
+				Open full page ↗
+			</a>
 			<button class="pf-v6-c-button pf-m-plain" onclick={onClose} aria-label="Close">
 				<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
 					<path

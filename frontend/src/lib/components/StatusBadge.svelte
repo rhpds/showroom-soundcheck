@@ -32,39 +32,39 @@
 <span class="status-badge status-badge--{color} {pfClass}" class:status-badge--sm={size === 'sm'}>
 	<span class="status-badge__icon">
 		{#if status === 'healthy' || status === 'completed'}
-			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-				><path
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+				<path
 					d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm3.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71Z"
-				/></svg
-			>
+				/>
+			</svg>
 		{:else if status === 'error' || status === 'unhealthy' || status === 'failed'}
-			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-				><path
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+				<path
 					d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.35 4.65a.5.5 0 0 0-.7 0L8 7.29 6.35 5.65a.5.5 0 1 0-.7.7L7.29 8 5.65 9.65a.5.5 0 1 0 .7.7L8 8.71l1.65 1.64a.5.5 0 0 0 .7-.7L8.71 8l1.64-1.65a.5.5 0 0 0 0-.7Z"
-				/></svg
-			>
+				/>
+			</svg>
 		{:else if status === 'degraded'}
-			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-				><path
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+				<path
 					d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-				/></svg
-			>
+				/>
+			</svg>
 		{:else if status === 'running'}
-			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="status-badge__spin"
-				><path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5h-1.3A5.2 5.2 0 1 1 8 2.8V1.5Z" /></svg
-			>
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="status-badge__spin">
+				<path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5h-1.3A5.2 5.2 0 1 1 8 2.8V1.5Z" />
+			</svg>
 		{:else if status === 'pending'}
-			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-				><path
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+				<path
 					d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm.5 3a.5.5 0 0 0-1 0v4.25l2.9 1.74a.5.5 0 0 0 .51-.86L8.5 7.68V4Z"
-				/></svg
-			>
+				/>
+			</svg>
 		{:else if status === 'provisioning'}
-			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-				><path
+			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+				<path
 					d="M6.5 1a.5.5 0 0 1 .49.4L8.2 7h2.3a.5.5 0 0 1 .35.85l-4.5 4.5a.5.5 0 0 1-.84-.25L4.3 8H2.5a.5.5 0 0 1-.38-.82l4-4.5A.5.5 0 0 1 6.5 1Z"
-				/></svg
-			>
+				/>
+			</svg>
 		{/if}
 	</span>
 	<span class="status-badge__text">{label}</span>

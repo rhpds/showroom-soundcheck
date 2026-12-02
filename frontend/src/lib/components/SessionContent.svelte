@@ -315,11 +315,11 @@
 	<div class="pf-v6-u-text-align-center pf-v6-u-mt-2xl">
 		<div class="pf-v6-c-alert pf-m-danger pf-m-inline pf-v6-u-mb-md" role="alert">
 			<div class="pf-v6-c-alert__icon">
-				<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"
-					><path
+				<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+					<path
 						d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-					/></svg
-				>
+					/>
+				</svg>
 			</div>
 			<h4 class="pf-v6-c-alert__title">{loadError}</h4>
 		</div>
@@ -344,10 +344,11 @@
 							fill="currentColor"
 							aria-hidden="true"
 							style="margin-right: 4px;"
-							><path
-								d="M2.5 8a5.5 5.5 0 0 1 9.23-4.042l-1.023.375A4.5 4.5 0 0 0 3.5 8h2L3 11 .5 8h2Zm11 0h-2L14 5l2.5 3h-2a5.5 5.5 0 0 1-9.23 4.042l1.023-.375A4.5 4.5 0 0 0 13.5 8Z"
-							/></svg
 						>
+							<path
+								d="M2.5 8a5.5 5.5 0 0 1 9.23-4.042l-1.023.375A4.5 4.5 0 0 0 3.5 8h2L3 11 .5 8h2Zm11 0h-2L14 5l2.5 3h-2a5.5 5.5 0 0 1-9.23 4.042l1.023-.375A4.5 4.5 0 0 0 13.5 8Z"
+							/>
+						</svg>
 						Re-run
 					</button>
 					{#if cloneError}
@@ -365,11 +366,11 @@
 			<div class="session-header__context">
 				{#if data.session.group_id}
 					<a href="/group/{data.session.group_id}" class="context-chip context-chip--teal">
-						<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-							><path
+						<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+							<path
 								d="M1 3.5A1.5 1.5 0 0 1 2.5 2h3.879a1.5 1.5 0 0 1 1.06.44l1.122 1.12H13.5A1.5 1.5 0 0 1 15 5v7.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 12.5v-9ZM2.5 3a.5.5 0 0 0-.5.5v9a.5.5 0 0 0 .5.5h11a.5.5 0 0 0 .5-.5V5a.5.5 0 0 0-.5-.5H8.561a.5.5 0 0 1-.354-.146L7.086 3.232A.5.5 0 0 0 6.732 3H2.5Z"
-							/></svg
-						>
+							/>
+						</svg>
 						Group
 					</a>
 				{/if}
@@ -401,40 +402,64 @@
 								: 'context-chip--purple'}"
 					>
 						{#if data.session.resource_kind === 'Workshop'}
-							<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-								><path
+							<svg
+								viewBox="0 0 16 16"
+								width="12"
+								height="12"
+								fill="currentColor"
+								aria-hidden="true"
+							>
+								<path
 									d="M2 3a1 1 0 0 1 1-1h4.586a1 1 0 0 1 .707.293l.707.707H13a1 1 0 0 1 1 1v2h-1V4H8.586l-.707-.707H3v9h5v1H3a1 1 0 0 1-1-1V3Zm8 5.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .354.854l-2 2a.5.5 0 0 1-.708 0l-2-2A.5.5 0 0 1 10 8.5ZM10.5 11a.5.5 0 0 0-.354.854l2 2a.5.5 0 0 0 .708 0l2-2A.5.5 0 0 0 14.5 11h-4Z"
-								/></svg
-							>
+								/>
+							</svg>
 						{:else if data.session.resource_kind === 'ResourcePool'}
-							<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-								><path
+							<svg
+								viewBox="0 0 16 16"
+								width="12"
+								height="12"
+								fill="currentColor"
+								aria-hidden="true"
+							>
+								<path
 									d="M8 1.5c-3.314 0-6 1.12-6 2.5v8c0 1.38 2.686 2.5 6 2.5s6-1.12 6-2.5V4c0-1.38-2.686-2.5-6-2.5ZM3 7.08c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V9c0 .69-2.015 1.5-5 1.5S3 9.69 3 9V7.08ZM8 6c-2.985 0-5-.81-5-1.5S5.015 3 8 3s5 .81 5 1.5S10.985 6 8 6Zm0 8c-2.985 0-5-.81-5-1.5v-1.92c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V12.5c0 .69-2.015 1.5-5 1.5Z"
-								/></svg
-							>
+								/>
+							</svg>
 						{:else}
-							<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-								><path
-									d="M4 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H4Zm4 3a.75.75 0 0 1 .75.75v1.5h1.5a.75.75 0 0 1 0 1.5h-1.5v1.5a.75.75 0 0 1-1.5 0v-1.5h-1.5a.75.75 0 0 1 0-1.5h1.5v-1.5A.75.75 0 0 1 8 5Z"
-								/></svg
+							<svg
+								viewBox="0 0 16 16"
+								width="12"
+								height="12"
+								fill="currentColor"
+								aria-hidden="true"
 							>
+								<path
+									d="M4 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H4Zm4 3a.75.75 0 0 1 .75.75v1.5h1.5a.75.75 0 0 1 0 1.5h-1.5v1.5a.75.75 0 0 1-1.5 0v-1.5h-1.5a.75.75 0 0 1 0-1.5h1.5v-1.5A.75.75 0 0 1 8 5Z"
+								/>
+							</svg>
 						{/if}
 						{data.session.resource_kind}
 						{#if resourceCatalogUrl}
-							<svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor" aria-hidden="true"
-								><path
-									d="M9 2.5a.5.5 0 0 1 .5-.5H13a.5.5 0 0 1 .5.5V6a.5.5 0 0 1-1 0V3.71L8.35 7.85a.5.5 0 1 1-.7-.7L11.79 3H9.5a.5.5 0 0 1-.5-.5ZM3.5 4A1.5 1.5 0 0 0 2 5.5v7A1.5 1.5 0 0 0 3.5 14h7a1.5 1.5 0 0 0 1.5-1.5V9a.5.5 0 0 0-1 0v3.5a.5.5 0 0 1-.5.5h-7a.5.5 0 0 1-.5-.5v-7a.5.5 0 0 1 .5-.5H7a.5.5 0 0 0 0-1H3.5Z"
-								/></svg
+							<svg
+								viewBox="0 0 16 16"
+								width="10"
+								height="10"
+								fill="currentColor"
+								aria-hidden="true"
 							>
+								<path
+									d="M9 2.5a.5.5 0 0 1 .5-.5H13a.5.5 0 0 1 .5.5V6a.5.5 0 0 1-1 0V3.71L8.35 7.85a.5.5 0 1 1-.7-.7L11.79 3H9.5a.5.5 0 0 1-.5-.5ZM3.5 4A1.5 1.5 0 0 0 2 5.5v7A1.5 1.5 0 0 0 3.5 14h7a1.5 1.5 0 0 0 1.5-1.5V9a.5.5 0 0 0-1 0v3.5a.5.5 0 0 1-.5.5h-7a.5.5 0 0 1-.5-.5v-7a.5.5 0 0 1 .5-.5H7a.5.5 0 0 0 0-1H3.5Z"
+								/>
+							</svg>
 						{/if}
 					</svelte:element>
 				{/if}
 				{#if data.session.source_workshop_guids?.[0] || data.session.source_guids?.[0] || data.session.source_resource_pools?.[0]}
-					<span class="context-guid"
-						>{data.session.source_workshop_guids?.[0] ||
+					<span class="context-guid">
+						{data.session.source_workshop_guids?.[0] ||
 							data.session.source_guids?.[0] ||
-							data.session.source_resource_pools?.[0]}</span
-					>
+							data.session.source_resource_pools?.[0]}
+					</span>
 				{/if}
 			</div>
 		{/if}
@@ -442,38 +467,38 @@
 		<div class="session-header__counts">
 			{#if counts.issues > 0}
 				<span class="count-badge count-badge--red">
-					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-						><path
+					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+						<path
 							d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.35 4.65a.5.5 0 0 0-.7 0L8 7.29 6.35 5.65a.5.5 0 1 0-.7.7L7.29 8 5.65 9.65a.5.5 0 1 0 .7.7L8 8.71l1.65 1.64a.5.5 0 0 0 .7-.7L8.71 8l1.64-1.65a.5.5 0 0 0 0-.7Z"
-						/></svg
-					>
+						/>
+					</svg>
 					<span>{counts.issues} Issues</span>
 				</span>
 			{/if}
 			{#if counts.healthy > 0}
 				<span class="count-badge count-badge--green">
-					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-						><path
+					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+						<path
 							d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm3.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71Z"
-						/></svg
-					>
+						/>
+					</svg>
 					<span>{counts.healthy} Healthy</span>
 				</span>
 			{/if}
 			{#if counts.inProgress > 0}
 				<span class="count-badge count-badge--blue">
-					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-						><path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5h-1.3A5.2 5.2 0 1 1 8 2.8V1.5Z" /></svg
-					>
+					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+						<path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5h-1.3A5.2 5.2 0 1 1 8 2.8V1.5Z" />
+					</svg>
 					<span>{counts.inProgress} In Progress</span>
 				</span>
 			{/if}
 			<span class="count-badge count-badge--grey">
-				<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-					><path
+				<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+					<path
 						d="M2 4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4Zm3.5 1a.5.5 0 0 0 0 1h5a.5.5 0 0 0 0-1h-5Zm0 2.5a.5.5 0 0 0 0 1h5a.5.5 0 0 0 0-1h-5Zm0 2.5a.5.5 0 0 0 0 1h3a.5.5 0 0 0 0-1h-3Z"
-					/></svg
-				>
+					/>
+				</svg>
 				<span>{counts.total} Targets</span>
 			</span>
 		</div>
@@ -501,11 +526,11 @@
 
 	{#if streamFailed}
 		<div class="session-stream-notice" role="status">
-			<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"
-				><path
+			<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+				<path
 					d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-				/></svg
-			>
+				/>
+			</svg>
 			<span>Live updates paused.</span>
 			<button
 				class="pf-v6-c-button pf-m-link pf-m-inline pf-m-sm"
@@ -615,20 +640,20 @@
 										<span class="guid-badge guid-badge--purple">{target.guid}</span>
 									{/if}
 									{#if target.tier_used}
-										<span class="pf-v6-c-label pf-m-compact"
-											><span class="pf-v6-c-label__content"
-												><span class="pf-v6-c-label__text">T{target.tier_used}</span></span
-											></span
-										>
+										<span class="pf-v6-c-label pf-m-compact">
+											<span class="pf-v6-c-label__content">
+												<span class="pf-v6-c-label__text">T{target.tier_used}</span>
+											</span>
+										</span>
 									{/if}
 									{#if target.response_time_ms}
 										<span class="target-list__time">{target.response_time_ms}ms</span>
 									{/if}
 									{#if target.status !== 'provisioning'}
 										<span class="target-list__chevron">
-											<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"
-												><path d="M6 3l5 5-5 5V3Z" /></svg
-											>
+											<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+												<path d="M6 3l5 5-5 5V3Z" />
+											</svg>
 										</span>
 									{/if}
 								</div>
