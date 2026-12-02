@@ -3,13 +3,14 @@
 Accepts query params like the old /check page and creates a session.
 """
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from ..database import DbSession
 from ..schemas import CheckRedirectResponse
 from ..services import session_service
 from ..utils import InputValidationError, parse_check_params
 from ..worker import queue
+from .sessions import _set_async_job_headers
 
 router = APIRouter(tags=["check"])
 
@@ -17,6 +18,7 @@ router = APIRouter(tags=["check"])
 @router.get("/check", response_model=CheckRedirectResponse)
 async def check_redirect(
     request: Request,
+    response: Response,
     db: DbSession,
     urls: str = Query(""),
     guid: str = Query(""),
@@ -57,4 +59,7 @@ async def check_redirect(
 
     await queue.enqueue("run_session_checks", session_id=sid, request_id=request.state.request_id, timeout=900)
 
+    # Same async-job polling hints as POST /api/sessions -- this endpoint is
+    # equally exposed to machine clients via DEVELOPER_API_PATHS.
+    _set_async_job_headers(response, request, sid)
     return CheckRedirectResponse(session_id=sid)

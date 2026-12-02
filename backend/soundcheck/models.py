@@ -112,6 +112,13 @@ class CheckSession(SQLModel, table=True):
     babylon_cluster: str = ""
     display_label: str = ""
     status: str = "pending"
+    # Why the session reached its terminal `status`. `status` alone is
+    # ambiguous for machine consumers: "failed" covers genuinely unhealthy
+    # targets, unresolvable GUIDs, nothing-checked-yet, and runs abandoned by
+    # the stale sweep. See SessionReason in schemas.py for the values.
+    # Nullable: NULL means pre-finalization, or a session that finalized
+    # before this column existed.
+    reason: str | None = Field(default=None)
     pinned: bool = False
     created_at: datetime = Field(default_factory=utc_now, sa_type=sa.DateTime(timezone=True))
     completed_at: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))

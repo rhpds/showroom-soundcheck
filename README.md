@@ -17,8 +17,28 @@ podman compose up -d   # or: docker compose up -d
 | Frontend | http://localhost:5173 |
 | Backend API | http://localhost:8000 |
 | API docs | http://localhost:8000/docs |
+| Developer API gateway | http://localhost:8001 |
 | SAQ monitor | http://localhost:8080 |
 | SAQ monitor (embedded) | http://localhost:8000/monitor |
+
+The developer API gateway mirrors the deployed `Route -> dev-api-gateway ->
+backend` path for external (non-browser) clients. Compose gives it a
+throwaway key so it works immediately:
+
+```bash
+curl -H "X-API-Key: local-dev-key" http://localhost:8001/api/sessions
+```
+
+It only forwards the exact `METHOD:/path` entries in
+`DEVELOPER_API_ENDPOINTS` — by default `GET /api/health`,
+`POST /api/sessions`, `GET /api/sessions/{id}` and its `/summary`. Anything
+else, including every `DELETE` and `GET /api/sessions` itself, returns `404`
+from the gateway without reaching the backend. Override the key with
+`DEVELOPER_API_KEYS` in your `.env`.
+
+See [Developer API Access](deploy/README.md#developer-api-access) for the
+deployed setup, and [Running a check from CI](deploy/README.md#running-a-check-from-ci)
+for the create/poll sequence a pipeline gate should use.
 
 ---
 
@@ -152,7 +172,9 @@ npm run dev
 | `ALLOWED_URL_PATTERNS` | **required** | Comma-separated hostname globs for URL allowlist (e.g. `*.example.com,*.opentlc.com`) |
 | `CORS_ORIGINS` | `http://localhost:5173` | Comma-separated CORS origins. A wildcard `*` is rejected at startup (unsafe combined with `allow_credentials=True`) |
 | `DEMO_TEAM_EMAILS` | _(empty)_ | Comma-separated emails treated as "Demo team" provisioners for the workshop "Provisioned by" filter (set in local `.env`; in OpenShift via `deploy/app-secret.yaml` — see `deploy/README.md`) |
-| `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests |
+| `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests directly against the backend. Distinct from `DEVELOPER_API_KEYS` below, but the dev-api-gateway reads it so it can substitute it on the upstream hop — without that, mutating developer requests would fail `api_key_guard`. External callers never see or send it |
+| `DEVELOPER_API_KEYS` | _(empty)_ | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated `X-API-Key` values for external developer integrations, each independently rotatable. Never forwarded to the backend. Compose defaults this to `local-dev-key` so the gateway is usable immediately; in OpenShift it comes from the developer-api-keys Secret. See `deploy/README.md`'s **Developer API Access** section |
+| `DEVELOPER_API_ENDPOINTS` | `GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated exact `METHOD:/path` entries the gateway forwards; everything else gets a `404`. Method-aware and closed by default — a new backend route is not exposed until added here. Malformed entries fail at startup. Replaced the prefix-based `DEVELOPER_API_PATHS`, which is now rejected |
 | `LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 | `ENVIRONMENT` | `development` | Deployment environment name. In any value other than `development`, startup fails closed if neither `POSTGRES_PASSWORD` nor `DATABASE_URL` is set (instead of silently using default credentials) |
 | `ENABLE_DOCS` | `true` | Whether to expose `/docs`, `/redoc`, and `/openapi.json` |
@@ -175,6 +197,7 @@ Cluster names are derived from filenames by stripping `.kubeconfig` (and any lea
 ```
 backend/soundcheck/
 ├── main.py                     # FastAPI entry point
+├── dev_api_gateway.py          # Standalone reverse-proxy app for external developer API access (own Deployment, same image)
 ├── config.py                   # Settings from env vars
 ├── database.py                 # Async SQLAlchemy session
 ├── models.py                   # SQLModel tables
@@ -309,6 +332,32 @@ Built and pushed on tagged releases (`v*`) via GitHub Actions. Each release prod
 ### OpenShift Deployment
 
 See `deploy/` directory for Kubernetes/OpenShift manifests.
+
+### External Developer API Access
+
+Soundcheck's UI normally sits behind an OpenShift OAuth proxy, so API clients
+without a cluster account can't reach it through the usual browser-login
+flow. Rather than making the backend (and by extension, the oauth-proxy-
+authenticated browser UI) aware of a second credential, a small standalone
+gateway process (`backend/soundcheck/dev_api_gateway.py`) fronts its own
+dedicated `showroom-soundcheck-api` Route, validates an `X-API-Key` header,
+and only then forwards the request to the backend:
+
+```bash
+curl -X POST -H "X-API-Key: <your-key>" -H "Content-Type: application/json" \
+  -d '{"urls":["https://showroom-.../"]}' \
+  https://api-showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com/api/sessions
+```
+
+`DEVELOPER_API_ENDPOINTS` is an exact, method-aware allowlist — by default
+just `GET /api/health`, `POST /api/sessions`, `GET /api/sessions/{id}` and
+its `/summary`. Every `DELETE` and `PATCH`, the whole `/api/groups` surface,
+`GET /api/sessions` (which lists every session) and the Babylon/workshop
+dashboard endpoints stay unreachable even with a valid key. Adding a route
+to the backend does **not** expose it. The backend itself has no knowledge
+of developer keys at all. See `deploy/README.md`'s
+[The exposed contract](deploy/README.md#the-exposed-contract) for the full
+table, and **Developer API Access** for setup and key rotation.
 
 ### Standalone URL Discovery Script
 

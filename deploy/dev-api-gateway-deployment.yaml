@@ -1,0 +1,102 @@
+---
+# Reverse-proxy gateway fronting the dedicated developer-API Route
+# (app-api-route.yaml). Validates X-API-Key against DEVELOPER_API_KEYS and
+# only forwards the DEVELOPER_API_ENDPOINTS allowlist to the backend -- see
+# backend/soundcheck/dev_api_gateway.py. Uses the *same* backend container
+# image as showroom-soundcheck-app and the SAQ workers, just a different
+# command (no DB/Redis/Babylon access needed, so no migrations, no
+# postgres/babylon secrets or volumes).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: showroom-soundcheck-dev-api-gateway
+  namespace: showroom-soundcheck
+  labels:
+    app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
+    app.kubernetes.io/version: v1.8.1
+    app.kubernetes.io/part-of: showroom-soundcheck
+    app.kubernetes.io/component: dev-api-gateway
+spec:
+  # Two replicas: this Route is the sole entry point for all external
+  # developer traffic, and maxUnavailable: 0 can't give a zero-downtime
+  # rollout with a single replica.
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
+        app.kubernetes.io/version: v1.8.1
+        app.kubernetes.io/part-of: showroom-soundcheck
+        app.kubernetes.io/component: dev-api-gateway
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: dev-api-gateway
+          image: quay.io/rhpds/showroom-soundcheck-backend:v1.8.1
+          imagePullPolicy: IfNotPresent
+          command:
+            - uvicorn
+            - soundcheck.dev_api_gateway:app
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8001"
+          ports:
+            - name: http
+              containerPort: 8001
+          envFrom:
+            - configMapRef:
+                name: showroom-soundcheck-config
+                # Only DEVELOPER_API_ENDPOINTS (optional override) is relevant
+                # here, but the configmap always exists alongside this
+                # Deployment, so no `optional: true` needed.
+            - secretRef:
+                name: showroom-soundcheck-developer-api-keys
+                # Safe to apply before the secret exists -- DEVELOPER_API_KEYS
+                # simply stays unset (every request 401s) until it's created.
+                optional: true
+            - secretRef:
+                name: showroom-soundcheck-app-secrets
+                # For API_KEY only: the gateway strips the caller's developer
+                # key and substitutes this one upstream, so mutating requests
+                # pass the backend's api_key_guard. Unset API_KEY => no-op.
+                optional: true
+          env:
+            - name: BACKEND_URL
+              value: "http://showroom-soundcheck-app:8000"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: PYTHONPATH
+              value: /app
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            failureThreshold: 30
+            periodSeconds: 2
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 256Mi

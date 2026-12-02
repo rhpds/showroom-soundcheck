@@ -41,6 +41,7 @@ def session_to_public(cs: CheckSession) -> SessionPublic:
         babylon_cluster=cs.babylon_cluster,
         display_label=cs.display_label,
         status=cs.status,
+        reason=cs.reason,
         pinned=cs.pinned,
         created_at=cs.created_at,
         completed_at=cs.completed_at,

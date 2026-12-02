@@ -138,6 +138,25 @@ async def get_or_create_session_for_workshop_guid(
     return sid, True
 
 
+async def fetch_session_summary(db: AsyncSession, sid: str) -> tuple[CheckSession | None, dict[str, int]]:
+    """Load a session plus a GROUP BY tally of its targets by status.
+
+    The polling counterpart to fetch_session_data: aggregates in the database
+    rather than loading every target and result row, so repeated polls cost
+    the same whether the session has 2 showrooms or 500.
+    """
+    cs = (await db.execute(select(CheckSession).where(CheckSession.session_id == sid))).scalars().first()
+    if not cs:
+        return None, {}
+
+    rows = await db.execute(
+        select(SessionTarget.status, func.count())  # type: ignore[arg-type]
+        .where(SessionTarget.session_id == sid)
+        .group_by(SessionTarget.status)  # type: ignore[arg-type]
+    )
+    return cs, {status: count for status, count in rows.all()}
+
+
 async def fetch_session_data(db: AsyncSession, sid: str) -> dict:
     """Load session, targets, and results from DB."""
     session_q = select(CheckSession).where(CheckSession.session_id == sid)
@@ -652,6 +671,46 @@ async def resolve_session_targets(db: AsyncSession, sid: str) -> None:
             await _populate_pool_metadata(db, sid, pools[0], cluster)
 
 
+TERMINAL_TARGET_STATUSES = frozenset({"healthy", "unhealthy", "degraded", "error"})
+
+
+def derive_session_verdict(target_statuses: list[str]) -> tuple[str, str]:
+    """Map a session's target statuses to its (status, reason) verdict.
+
+    Pure and side-effect free so the verdict rules can be tested directly
+    without a DB round-trip. Callers must only invoke this once every
+    checkable target is terminal.
+
+    `reason` exists because `status` is too coarse for machine consumers:
+    "failed" otherwise means any of "a showroom is down", "a GUID didn't
+    resolve" and "nothing has been checked yet", which warrant different
+    responses from a CI gate. See SessionReason in schemas.py.
+
+    Precedence when several apply: unhealthy > unresolved. A reachable but
+    broken showroom is the more actionable signal, so it wins over a target
+    that never resolved.
+    """
+    checkable = [s for s in target_statuses if s != "provisioning"]
+    has_provisioning = any(s == "provisioning" for s in target_statuses)
+
+    if not checkable:
+        # Nothing to judge. Provisioning targets mean "too early"; a session
+        # with no targets at all is a resolution that produced nothing.
+        return "failed", ("not_ready" if has_provisioning else "unresolved")
+
+    if has_provisioning:
+        # Some targets were checked but others aren't built yet, so the run
+        # can't certify the environment as a whole.
+        return "failed", "not_ready"
+
+    if any(s in ("unhealthy", "degraded") for s in checkable):
+        return "failed", "unhealthy"
+    if any(s == "error" for s in checkable):
+        return "failed", "unresolved"
+
+    return "completed", "ok"
+
+
 async def _try_finalize_session(
     session_factory: async_sessionmaker,
     session_id: str,
@@ -664,7 +723,7 @@ async def _try_finalize_session(
 
     Returns (finalized, final_status, group_run_id, group_id).
     """
-    terminal = {"healthy", "unhealthy", "degraded", "error"}
+    terminal = TERMINAL_TARGET_STATUSES
 
     async with session_factory() as db:
         cs_result = await db.execute(
@@ -686,10 +745,9 @@ async def _try_finalize_session(
         if not all(t.status in terminal for t in checkable):
             return False, None, cs.group_run_id, cs.group_id
 
-        has_provisioning = any(t.status == "provisioning" for t in targets)
-        all_healthy = not has_provisioning and bool(checkable) and all(t.status == "healthy" for t in checkable)
-        final_status = "completed" if all_healthy else "failed"
+        final_status, reason = derive_session_verdict([t.status for t in targets])
         cs.status = final_status
+        cs.reason = reason
         cs.completed_at = utc_now()
         db.add(cs)
         await db.commit()
@@ -716,12 +774,20 @@ async def mark_session_running(
 async def _mark_session_failed(
     session_factory: async_sessionmaker,
     sid: str,
+    reason: str = "unresolved",
 ) -> None:
+    """Fail a session outright, without consulting target state.
+
+    Defaults to "unresolved": both callers reach here before any check ran --
+    either resolution produced no targets, or orchestration raised. Neither
+    is evidence that a showroom is unhealthy.
+    """
     async with session_factory() as db:
         cs_result = await db.execute(select(CheckSession).where(CheckSession.session_id == sid).with_for_update())
         cs = cs_result.scalars().first()
         if cs and cs.status not in ("completed", "failed"):
             cs.status = "failed"
+            cs.reason = reason
             cs.completed_at = utc_now()
             db.add(cs)
             await db.commit()
@@ -910,6 +976,9 @@ async def cleanup_stale_sessions(
         now = utc_now()
         for cs in stale:
             cs.status = "failed"
+            # Abandoned mid-run, not judged on target state -- distinct from a
+            # showroom actually being unhealthy, so CI can treat it as retryable.
+            cs.reason = "timed_out"
             cs.completed_at = now
             db.add(cs)
         if stale:

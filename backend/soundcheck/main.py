@@ -1,5 +1,6 @@
 """FastAPI application entry point."""
 
+import hmac
 import logging
 import re
 import uuid
@@ -100,8 +101,15 @@ async def request_id_middleware(request: Request, call_next):
 
 @app.middleware("http")
 async def api_key_guard(request: Request, call_next):
-    """Require X-API-Key header on mutating requests when API_KEY is set."""
-    if API_KEY and request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("X-API-Key") != API_KEY:
+    """Require X-API-Key header on mutating requests when API_KEY is set.
+
+    Unrelated to external developer API access -- that's handled entirely by
+    the standalone ``dev_api_gateway`` process in front of its own Route,
+    which never forwards into this backend without its own key check having
+    already passed. This backend doesn't know or care about developer keys.
+    """
+    provided = request.headers.get("X-API-Key", "")
+    if API_KEY and request.method not in ("GET", "HEAD", "OPTIONS") and not hmac.compare_digest(provided, API_KEY):
         return JSONResponse(
             status_code=401,
             content={"detail": "Invalid or missing API key"},

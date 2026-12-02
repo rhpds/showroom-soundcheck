@@ -1,0 +1,17 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: showroom-soundcheck-dev-api-gateway
+  namespace: showroom-soundcheck
+  labels:
+    app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
+    app.kubernetes.io/part-of: showroom-soundcheck
+    app.kubernetes.io/component: dev-api-gateway
+spec:
+  selector:
+    app.kubernetes.io/name: showroom-soundcheck-dev-api-gateway
+  ports:
+    - name: http
+      port: 8001
+      targetPort: 8001

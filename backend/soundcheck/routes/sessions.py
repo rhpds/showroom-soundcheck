@@ -5,7 +5,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from sqlmodel import select
 
@@ -19,6 +19,8 @@ from ..schemas import (
     SessionCreate,
     SessionDetail,
     SessionListItem,
+    SessionSummary,
+    SessionTargetCounts,
     SessionUpdate,
     StatusResponse,
 )
@@ -39,8 +41,37 @@ router = APIRouter(prefix="/sessions", tags=["sessions"])
 _WORKSHOP_GUID_PATTERN = r"^[a-zA-Z0-9._-]+$"
 
 
+# Hint to polling clients for how long to wait before the first status read.
+# Observed URL-only sessions finish in ~5s and GUID-resolved ones in ~20s, so
+# this is deliberately shorter than the typical run: a client that polls once
+# at 5s learns the session is still running, which is the answer it needs to
+# start backing off.
+_POLL_RETRY_AFTER_SECONDS = 5
+
+
+def _set_async_job_headers(response: Response, request: Request, session_id: str) -> None:
+    """Advertise where and how often to poll for an async session's result.
+
+    RFC 9110 async-job convention: Location points at the created resource,
+    Retry-After suggests a poll interval. Without these a machine client has
+    to hardcode both, so a future change to either is invisible to it.
+
+    Location is the summary endpoint rather than the session itself -- it is
+    the one built for repeated polling, and it carries the same verdict.
+
+    Deliberately a relative reference, which RFC 9110 permits. Building an
+    absolute URL from the request would embed whatever Host the backend was
+    reached on -- for anything arriving via the frontend or dev-api-gateway
+    that is the in-cluster address (http://backend:8000), which an external
+    caller cannot resolve. A relative Location resolves correctly against
+    whichever public host the client actually used.
+    """
+    response.headers["Location"] = f"{request.scope.get('root_path', '')}/api/sessions/{session_id}/summary"
+    response.headers["Retry-After"] = str(_POLL_RETRY_AFTER_SECONDS)
+
+
 @router.post("", response_model=CheckRedirectResponse, status_code=201)
-async def create_session(body: SessionCreate, request: Request, db: DbSession):
+async def create_session(body: SessionCreate, request: Request, response: Response, db: DbSession):
     """Create a new health-check session and return its ID."""
     try:
         parsed = parse_check_params(
@@ -67,6 +98,7 @@ async def create_session(body: SessionCreate, request: Request, db: DbSession):
 
     await queue.enqueue("run_session_checks", session_id=sid, request_id=request.state.request_id, timeout=900)
 
+    _set_async_job_headers(response, request, sid)
     return CheckRedirectResponse(session_id=sid)
 
 
@@ -96,6 +128,7 @@ async def list_sessions(
 async def get_or_create_workshop_session(
     workshop_guid: Annotated[str, Path(pattern=_WORKSHOP_GUID_PATTERN, max_length=255)],
     request: Request,
+    response: Response,
     db: DbSession,
 ):
     """Idempotent deep-link: reuse latest session for this workshop GUID, or create one.
@@ -107,7 +140,36 @@ async def get_or_create_workshop_session(
     sid, created = await session_service.get_or_create_session_for_workshop_guid(db, workshop_guid)
     if created:
         await queue.enqueue("run_session_checks", session_id=sid, request_id=request.state.request_id, timeout=900)
+    _set_async_job_headers(response, request, sid)
     return CheckRedirectResponse(session_id=sid)
+
+
+@router.get("/{session_id}/summary", response_model=SessionSummary)
+async def get_session_summary(session_id: str, db: DbSession):
+    """Fixed-size session verdict, for polling by machine clients.
+
+    Registered before GET /{session_id} so "summary" isn't swallowed as a
+    session_id by the broader route.
+
+    Unlike that endpoint, the response size doesn't grow with the number of
+    showrooms -- targets are tallied in SQL rather than returned -- so a CI
+    pipeline can poll this every few seconds at constant cost.
+    """
+    cs, counts = await session_service.fetch_session_summary(db, session_id)
+    if not cs:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return SessionSummary(
+        session_id=cs.session_id,
+        name=cs.name,
+        display_label=cs.display_label,
+        status=cs.status,
+        reason=cs.reason,
+        terminal=cs.status in ("completed", "failed"),
+        counts=SessionTargetCounts(**counts),
+        total=sum(counts.values()),
+        created_at=cs.created_at,
+        completed_at=cs.completed_at,
+    )
 
 
 @router.get("/{session_id}", response_model=SessionDetail)
@@ -125,7 +187,7 @@ async def get_session(session_id: str, db: DbSession):
 
 
 @router.post("/{session_id}/clone", response_model=CheckRedirectResponse)
-async def clone_session(session_id: str, request: Request, db: DbSession):
+async def clone_session(session_id: str, request: Request, response: Response, db: DbSession):
     """Clone an existing session and start new checks."""
     data = await session_service.fetch_session_data(db, session_id)
     cs = data["session"]
@@ -145,6 +207,7 @@ async def clone_session(session_id: str, request: Request, db: DbSession):
 
     await queue.enqueue("run_session_checks", session_id=sid, request_id=request.state.request_id, timeout=900)
 
+    _set_async_job_headers(response, request, sid)
     return CheckRedirectResponse(session_id=sid)
 
 

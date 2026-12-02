@@ -11,6 +11,22 @@ IdentifierStr = Annotated[str, Field(max_length=255, pattern=r"^[a-zA-Z0-9._-]+$
 # session's resolved resource; "" means metadata hasn't been resolved yet.
 ResourceKind = Literal["", "Workshop", "SelfPacedLab", "ResourceClaim", "ResourcePool"]
 
+# Why a session reached its terminal status. `status` is only completed/failed,
+# which is too coarse for machine consumers (e.g. CI gates) -- these split the
+# "failed" bucket into causes that warrant different responses:
+#
+#   ok          every checkable target was healthy (status == "completed")
+#   unhealthy   a target was reachable but unhealthy/degraded -- a real failure
+#   unresolved  a GUID/workshop/pool didn't resolve, or a URL was unreachable
+#   not_ready   nothing was checkable; every target is still provisioning, so
+#               this is "too early", not "broken". Only reachable via the
+#               GUID/pool resolution path -- URL-only sessions never produce it
+#   timed_out   abandoned mid-run and swept by cleanup_stale_sessions
+#
+# None means the session hasn't finalized yet, or finalized before the column
+# existed.
+SessionReason = Literal["ok", "unhealthy", "unresolved", "not_ready", "timed_out"]
+
 T = TypeVar("T")
 
 
@@ -54,6 +70,7 @@ class SessionPublic(BaseModel):
     babylon_cluster: str
     display_label: str
     status: str
+    reason: SessionReason | None = None
     pinned: bool
     created_at: datetime
     completed_at: datetime | None
@@ -106,6 +123,40 @@ class SessionDetail(BaseModel):
     session: SessionPublic
     targets: list[TargetPublic]
     results: list[CheckResultPublic]
+
+
+class SessionTargetCounts(BaseModel):
+    """Tally of a session's targets by status."""
+
+    healthy: int = 0
+    unhealthy: int = 0
+    degraded: int = 0
+    error: int = 0
+    provisioning: int = 0
+    pending: int = 0
+    running: int = 0
+
+
+class SessionSummary(BaseModel):
+    """Fixed-size session verdict, for polling by machine clients.
+
+    Deliberately excludes the target and result arrays: a CI pipeline polling
+    every few seconds only needs the verdict, and SessionDetail grows with
+    the number of showrooms (a 50-seat workshop returns 50 targets plus every
+    result on each poll). `terminal` saves clients re-deriving the set of
+    finished states.
+    """
+
+    session_id: str
+    name: str
+    display_label: str
+    status: str
+    reason: SessionReason | None = None
+    terminal: bool
+    counts: SessionTargetCounts
+    total: int
+    created_at: datetime
+    completed_at: datetime | None
 
 
 class SessionListItem(BaseModel):

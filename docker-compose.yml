@@ -36,6 +36,54 @@ services:
       postgres:
         condition: service_healthy
 
+  # Reverse-proxy gateway for external developer API access -- same image as
+  # `backend`, different command, no DB/Redis/Babylon access needed. Mirrors
+  # the real deployment's Route(api) -> dev-api-gateway -> backend shape so
+  # this is testable locally:
+  #
+  #   curl -H "X-API-Key: local-dev-key" localhost:8001/api/sessions
+  #
+  # The gateway only forwards DEVELOPER_API_PATHS; anything else (e.g.
+  # /api/workshops) returns 404 from here without reaching the backend.
+  dev-api-gateway:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: showroom-soundcheck-dev-api-gateway
+    restart: unless-stopped
+    command: uvicorn soundcheck.dev_api_gateway:app --host 0.0.0.0 --port 8001 --reload
+    ports:
+      - "${DEV_API_GATEWAY_PORT:-8001}:8001"
+    environment:
+      BACKEND_URL: http://backend:8000
+      # Throwaway local default so the gateway is usable straight after
+      # `compose up` -- without a key configured it fails closed and 401s
+      # everything, which looks like a broken service rather than a
+      # deliberate default. Never set this value in a deployed environment;
+      # there it comes from the developer-api-keys Secret.
+      DEVELOPER_API_KEYS: ${DEVELOPER_API_KEYS:-local-dev-key}
+      # Spelled out rather than left to the config default, so the exposed
+      # surface is visible here next to the key that unlocks it. Exact
+      # METHOD:/path entries -- a prefix no longer grants everything beneath
+      # it, so adding a backend route does not publish it to developer keys.
+      DEVELOPER_API_ENDPOINTS: ${DEVELOPER_API_ENDPOINTS:-GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary}
+      # Matches the backend service's API_KEY so the credential swap is
+      # exercised locally: the gateway strips the caller's developer key and
+      # substitutes this one, which is what lets mutating requests through
+      # the backend's api_key_guard.
+      API_KEY: ${API_KEY:-}
+      PYTHONPATH: /app
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - ./backend/soundcheck:/app/soundcheck:z
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8001/healthz')\" || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - backend
+
   frontend:
     image: node:22-alpine
     container_name: showroom-soundcheck-frontend
