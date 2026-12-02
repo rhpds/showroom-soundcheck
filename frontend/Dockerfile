@@ -16,7 +16,7 @@ WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm ci 2>/dev/null || npm install
 COPY . .
-RUN cp node_modules/@patternfly/patternfly/dist/patternfly.min.css static/patternfly.min.css
+RUN cp node_modules/@patternfly/patternfly/patternfly.min.css static/patternfly.min.css
 RUN npm run build
 
 # ---------------------------------------------------------------------------
