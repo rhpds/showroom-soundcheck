@@ -198,13 +198,13 @@
 		>
 			<span class="group-section__chevron">
 				{#if sourcesCollapsed}
-					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"
-						><path d="M6 3l5 5-5 5V3Z" /></svg
-					>
+					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
+						<path d="M6 3l5 5-5 5V3Z" />
+					</svg>
 				{:else}
-					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"
-						><path d="M3 6l5 5 5-5H3Z" /></svg
-					>
+					<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
+						<path d="M3 6l5 5 5-5H3Z" />
+					</svg>
 				{/if}
 			</span>
 			<h2 class="pf-v6-c-title pf-m-lg">Sources ({sources.length})</h2>
@@ -229,10 +229,11 @@
 									height="12"
 									fill="currentColor"
 									aria-hidden="true"
-									><path
-										d="M2 3a1 1 0 0 1 1-1h4.586a1 1 0 0 1 .707.293l.707.707H13a1 1 0 0 1 1 1v2h-1V4H8.586l-.707-.707H3v9h5v1H3a1 1 0 0 1-1-1V3Zm8 5.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .354.854l-2 2a.5.5 0 0 1-.708 0l-2-2A.5.5 0 0 1 10 8.5ZM10.5 11a.5.5 0 0 0-.354.854l2 2a.5.5 0 0 0 .708 0l2-2A.5.5 0 0 0 14.5 11h-4Z"
-									/></svg
 								>
+									<path
+										d="M2 3a1 1 0 0 1 1-1h4.586a1 1 0 0 1 .707.293l.707.707H13a1 1 0 0 1 1 1v2h-1V4H8.586l-.707-.707H3v9h5v1H3a1 1 0 0 1-1-1V3Zm8 5.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .354.854l-2 2a.5.5 0 0 1-.708 0l-2-2A.5.5 0 0 1 10 8.5ZM10.5 11a.5.5 0 0 0-.354.854l2 2a.5.5 0 0 0 .708 0l2-2A.5.5 0 0 0 14.5 11h-4Z"
+									/>
+								</svg>
 							{:else if entry.label === 'Pool'}
 								<svg
 									viewBox="0 0 16 16"
@@ -240,10 +241,11 @@
 									height="12"
 									fill="currentColor"
 									aria-hidden="true"
-									><path
-										d="M8 1.5c-3.314 0-6 1.12-6 2.5v8c0 1.38 2.686 2.5 6 2.5s6-1.12 6-2.5V4c0-1.38-2.686-2.5-6-2.5ZM3 7.08c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V9c0 .69-2.015 1.5-5 1.5S3 9.69 3 9V7.08ZM8 6c-2.985 0-5-.81-5-1.5S5.015 3 8 3s5 .81 5 1.5S10.985 6 8 6Zm0 8c-2.985 0-5-.81-5-1.5v-1.92c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V12.5c0 .69-2.015 1.5-5 1.5Z"
-									/></svg
 								>
+									<path
+										d="M8 1.5c-3.314 0-6 1.12-6 2.5v8c0 1.38 2.686 2.5 6 2.5s6-1.12 6-2.5V4c0-1.38-2.686-2.5-6-2.5ZM3 7.08c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V9c0 .69-2.015 1.5-5 1.5S3 9.69 3 9V7.08ZM8 6c-2.985 0-5-.81-5-1.5S5.015 3 8 3s5 .81 5 1.5S10.985 6 8 6Zm0 8c-2.985 0-5-.81-5-1.5v-1.92c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V12.5c0 .69-2.015 1.5-5 1.5Z"
+									/>
+								</svg>
 							{:else}
 								<svg
 									viewBox="0 0 16 16"
@@ -251,10 +253,11 @@
 									height="12"
 									fill="currentColor"
 									aria-hidden="true"
-									><path
-										d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.5 3.25a.5.5 0 0 1 1 0v1.5h1.5a.5.5 0 0 1 0 1h-1.5v1.5a.5.5 0 0 1-1 0v-1.5H6a.5.5 0 0 1 0-1h1.5v-1.5Z"
-									/></svg
 								>
+									<path
+										d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.5 3.25a.5.5 0 0 1 1 0v1.5h1.5a.5.5 0 0 1 0 1h-1.5v1.5a.5.5 0 0 1-1 0v-1.5H6a.5.5 0 0 1 0-1h1.5v-1.5Z"
+									/>
+								</svg>
 							{/if}
 							<span>{entry.count} {entry.label}{entry.count !== 1 ? 's' : ''}</span>
 						</span>
@@ -272,10 +275,11 @@
 										height="12"
 										fill="currentColor"
 										aria-hidden="true"
-										><path
-											d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2 8a6 6 0 0 1 9.74-4.69L3.31 11.74A5.97 5.97 0 0 1 2 8Zm2.26 4.69L12.69 4.26A6 6 0 0 1 4.26 12.69Z"
-										/></svg
 									>
+										<path
+											d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2 8a6 6 0 0 1 9.74-4.69L3.31 11.74A5.97 5.97 0 0 1 2 8Zm2.26 4.69L12.69 4.26A6 6 0 0 1 4.26 12.69Z"
+										/>
+									</svg>
 									<span>{entry.count} not found</span>
 								</span>
 							{:else}
@@ -292,10 +296,11 @@
 											height="11"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm3.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71Z"
-											/></svg
 										>
+											<path
+												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm3.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71Z"
+											/>
+										</svg>
 									{:else if entry.color === 'pf-m-red'}
 										<svg
 											viewBox="0 0 16 16"
@@ -303,10 +308,11 @@
 											height="11"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.35 4.65a.5.5 0 0 0-.7 0L8 7.29 6.35 5.65a.5.5 0 1 0-.7.7L7.29 8 5.65 9.65a.5.5 0 1 0 .7.7L8 8.71l1.65 1.64a.5.5 0 0 0 .7-.7L8.71 8l1.64-1.65a.5.5 0 0 0 0-.7Z"
-											/></svg
 										>
+											<path
+												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.35 4.65a.5.5 0 0 0-.7 0L8 7.29 6.35 5.65a.5.5 0 1 0-.7.7L7.29 8 5.65 9.65a.5.5 0 1 0 .7.7L8 8.71l1.65 1.64a.5.5 0 0 0 .7-.7L8.71 8l1.64-1.65a.5.5 0 0 0 0-.7Z"
+											/>
+										</svg>
 									{:else if entry.color === 'pf-m-blue'}
 										<svg
 											viewBox="0 0 16 16"
@@ -314,8 +320,9 @@
 											height="11"
 											fill="currentColor"
 											aria-hidden="true"
-											><path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5h-1.3A5.2 5.2 0 1 1 8 2.8V1.5Z" /></svg
 										>
+											<path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5h-1.3A5.2 5.2 0 1 1 8 2.8V1.5Z" />
+										</svg>
 									{:else if entry.color === 'pf-m-orange'}
 										<svg
 											viewBox="0 0 16 16"
@@ -323,10 +330,11 @@
 											height="11"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-											/></svg
 										>
+											<path
+												d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
+											/>
+										</svg>
 									{:else if entry.color === 'pf-m-gold'}
 										<svg
 											viewBox="0 0 16 16"
@@ -334,10 +342,11 @@
 											height="11"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm.5 3a.5.5 0 0 0-1 0v4.25l2.9 1.74a.5.5 0 0 0 .51-.86L8.5 7.68V4Z"
-											/></svg
 										>
+											<path
+												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm.5 3a.5.5 0 0 0-1 0v4.25l2.9 1.74a.5.5 0 0 0 .51-.86L8.5 7.68V4Z"
+											/>
+										</svg>
 									{:else}
 										<svg
 											viewBox="0 0 16 16"
@@ -345,10 +354,11 @@
 											height="11"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm.5 3a.5.5 0 0 0-1 0v4.25l2.9 1.74a.5.5 0 0 0 .51-.86L8.5 7.68V4Z"
-											/></svg
 										>
+											<path
+												d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm.5 3a.5.5 0 0 0-1 0v4.25l2.9 1.74a.5.5 0 0 0 .51-.86L8.5 7.68V4Z"
+											/>
+										</svg>
 									{/if}
 									<span>{entry.count} {entry.label}</span>
 								</span>
@@ -371,14 +381,15 @@
 					height="14"
 					fill="currentColor"
 					class:spin-icon={syncing || metadataSyncing}
-					><path
-						d="M2.5 8a5.5 5.5 0 0 1 9.23-4.042l-1.023.375A4.5 4.5 0 0 0 3.5 8h2L3 11 .5 8h2Zm11 0h-2L14 5l2.5 3h-2a5.5 5.5 0 0 1-9.23 4.042l1.023-.375A4.5 4.5 0 0 0 13.5 8Z"
-					/></svg
 				>
+					<path
+						d="M2.5 8a5.5 5.5 0 0 1 9.23-4.042l-1.023.375A4.5 4.5 0 0 0 3.5 8h2L3 11 .5 8h2Zm11 0h-2L14 5l2.5 3h-2a5.5 5.5 0 0 1-9.23 4.042l1.023-.375A4.5 4.5 0 0 0 13.5 8Z"
+					/>
+				</svg>
 			</button>
-			<button class="pf-v6-c-button pf-m-secondary pf-m-sm" onclick={() => (showAddSource = true)}
-				>+ Add</button
-			>
+			<button class="pf-v6-c-button pf-m-secondary pf-m-sm" onclick={() => (showAddSource = true)}>
+				+ Add
+			</button>
 			<button class="pf-v6-c-button pf-m-primary pf-m-sm" onclick={onRunAll} disabled={runningAll}>
 				{#if runningAll}Running...{:else}<svg
 						viewBox="0 0 16 16"
@@ -387,10 +398,11 @@
 						fill="currentColor"
 						aria-hidden="true"
 						style="margin-right: 4px;"
-						><path
+					>
+						<path
 							d="M4 2.5a.5.5 0 0 1 .776-.416l8.5 5.5a.5.5 0 0 1 0 .832l-8.5 5.5A.5.5 0 0 1 4 13.5v-11Z"
-						/></svg
-					> Run All{/if}
+						/>
+					</svg> Run All{/if}
 			</button>
 		</div>
 	</div>
@@ -415,10 +427,11 @@
 											height="12"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M2 3a1 1 0 0 1 1-1h4.586a1 1 0 0 1 .707.293l.707.707H13a1 1 0 0 1 1 1v2h-1V4H8.586l-.707-.707H3v9h5v1H3a1 1 0 0 1-1-1V3Zm8 5.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .354.854l-2 2a.5.5 0 0 1-.708 0l-2-2A.5.5 0 0 1 10 8.5ZM10.5 11a.5.5 0 0 0-.354.854l2 2a.5.5 0 0 0 .708 0l2-2A.5.5 0 0 0 14.5 11h-4Z"
-											/></svg
 										>
+											<path
+												d="M2 3a1 1 0 0 1 1-1h4.586a1 1 0 0 1 .707.293l.707.707H13a1 1 0 0 1 1 1v2h-1V4H8.586l-.707-.707H3v9h5v1H3a1 1 0 0 1-1-1V3Zm8 5.5a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .354.854l-2 2a.5.5 0 0 1-.708 0l-2-2A.5.5 0 0 1 10 8.5ZM10.5 11a.5.5 0 0 0-.354.854l2 2a.5.5 0 0 0 .708 0l2-2A.5.5 0 0 0 14.5 11h-4Z"
+											/>
+										</svg>
 									{:else if source.type === 'pool'}
 										<svg
 											viewBox="0 0 16 16"
@@ -426,10 +439,11 @@
 											height="12"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8 1.5c-3.314 0-6 1.12-6 2.5v8c0 1.38 2.686 2.5 6 2.5s6-1.12 6-2.5V4c0-1.38-2.686-2.5-6-2.5ZM3 7.08c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V9c0 .69-2.015 1.5-5 1.5S3 9.69 3 9V7.08ZM8 6c-2.985 0-5-.81-5-1.5S5.015 3 8 3s5 .81 5 1.5S10.985 6 8 6Zm0 8c-2.985 0-5-.81-5-1.5v-1.92c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V12.5c0 .69-2.015 1.5-5 1.5Z"
-											/></svg
 										>
+											<path
+												d="M8 1.5c-3.314 0-6 1.12-6 2.5v8c0 1.38 2.686 2.5 6 2.5s6-1.12 6-2.5V4c0-1.38-2.686-2.5-6-2.5ZM3 7.08c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V9c0 .69-2.015 1.5-5 1.5S3 9.69 3 9V7.08ZM8 6c-2.985 0-5-.81-5-1.5S5.015 3 8 3s5 .81 5 1.5S10.985 6 8 6Zm0 8c-2.985 0-5-.81-5-1.5v-1.92c1.274.57 3.044.92 5 .92s3.726-.35 5-.92V12.5c0 .69-2.015 1.5-5 1.5Z"
+											/>
+										</svg>
 									{:else}
 										<svg
 											viewBox="0 0 16 16"
@@ -437,10 +451,11 @@
 											height="12"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.5 3.25a.5.5 0 0 1 1 0v1.5h1.5a.5.5 0 0 1 0 1h-1.5v1.5a.5.5 0 0 1-1 0v-1.5H6a.5.5 0 0 1 0-1h1.5v-1.5Z"
-											/></svg
 										>
+											<path
+												d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm-.5 3.25a.5.5 0 0 1 1 0v1.5h1.5a.5.5 0 0 1 0 1h-1.5v1.5a.5.5 0 0 1-1 0v-1.5H6a.5.5 0 0 1 0-1h1.5v-1.5Z"
+											/>
+										</svg>
 									{/if}
 									<span>{sourceTypeLabel(source.type, source.meta)}</span>
 								</span>
@@ -452,28 +467,29 @@
 											height="14"
 											fill="currentColor"
 											aria-hidden="true"
-											><path
-												d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2 8a6 6 0 0 1 9.74-4.69L3.31 11.74A5.97 5.97 0 0 1 2 8Zm2.26 4.69L12.69 4.26A6 6 0 0 1 4.26 12.69Z"
-											/></svg
 										>
+											<path
+												d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1ZM2 8a6 6 0 0 1 9.74-4.69L3.31 11.74A5.97 5.97 0 0 1 2 8Zm2.26 4.69L12.69 4.26A6 6 0 0 1 4.26 12.69Z"
+											/>
+										</svg>
 									</span>
 								{:else if source.meta.lookup_error}
 									<span
 										class="pf-v6-c-label pf-m-compact pf-m-red"
 										title={String(source.meta.lookup_error)}
 									>
-										<span class="pf-v6-c-label__content"
-											><span class="pf-v6-c-label__text">Lookup Error</span></span
-										>
+										<span class="pf-v6-c-label__content">
+											<span class="pf-v6-c-label__text">Lookup Error</span>
+										</span>
 									</span>
 								{:else if source.lastStatus}
 									<StatusBadge status={source.lastStatus} size="sm" />
 								{/if}
 								<span class="source-list__value">{source.value}</span>
 								{#if !source.meta.not_found && !source.meta.lookup_error && (source.meta.display_name || source.meta.catalog_item) && (source.meta.display_name || source.meta.catalog_item) !== source.value}
-									<span class="source-list__description"
-										>{source.meta.display_name || source.meta.catalog_item}</span
-									>
+									<span class="source-list__description">
+										{source.meta.display_name || source.meta.catalog_item}
+									</span>
 								{/if}
 							</div>
 							<div class="source-list__actions">
@@ -485,11 +501,11 @@
 										rel="noopener noreferrer"
 										aria-label="Open in catalog"
 									>
-										<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"
-											><path
+										<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+											<path
 												d="M9 2a.5.5 0 0 1 0-1h5.5a.5.5 0 0 1 .5.5V7a.5.5 0 0 1-1 0V2.707l-5.146 5.147a.5.5 0 0 1-.708-.708L13.293 2H9ZM3.5 4A1.5 1.5 0 0 0 2 5.5v7A1.5 1.5 0 0 0 3.5 14h7a1.5 1.5 0 0 0 1.5-1.5V9a.5.5 0 0 1 1 0v3.5a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 1 12.5v-7A2.5 2.5 0 0 1 3.5 3H7a.5.5 0 0 1 0 1H3.5Z"
-											/></svg
-										>
+											/>
+										</svg>
 									</a>
 								{/if}
 								{#if !source.meta.not_found}
@@ -498,11 +514,11 @@
 										onclick={() => onRunSource(source.type, source.value)}
 										aria-label="Run check"
 									>
-										<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"
-											><path
+										<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+											<path
 												d="M4 2.5a.5.5 0 0 1 .776-.416l8.5 5.5a.5.5 0 0 1 0 .832l-8.5 5.5A.5.5 0 0 1 4 13.5v-11Z"
-											/></svg
-										>
+											/>
+										</svg>
 									</button>
 								{/if}
 								<button
@@ -510,11 +526,11 @@
 									onclick={() => (confirmRemove = { type: source.type, value: source.value })}
 									aria-label="Remove"
 								>
-									<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"
-										><path
+									<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+										<path
 											d="M4.646 4.646a.5.5 0 0 1 .708 0L8 7.293l2.646-2.647a.5.5 0 0 1 .708.708L8.707 8l2.647 2.646a.5.5 0 0 1-.708.708L8 8.707l-2.646 2.647a.5.5 0 0 1-.708-.708L7.293 8 4.646 5.354a.5.5 0 0 1 0-.708Z"
-										/></svg
-									>
+										/>
+									</svg>
 								</button>
 							</div>
 						</li>
@@ -549,8 +565,10 @@
 					<button
 						class="pf-v6-c-button pf-m-link"
 						type="button"
-						onclick={() => (showAddSource = false)}>Cancel</button
+						onclick={() => (showAddSource = false)}
 					>
+						Cancel
+					</button>
 					<button class="pf-v6-c-button pf-m-primary" type="submit">Add</button>
 				</div>
 			</div>
@@ -562,21 +580,21 @@
 	<Modal title="Remove Source" size="sm" onClose={() => (confirmRemove = null)}>
 		<p class="pf-v6-u-mb-md">
 			Remove
-			<strong
-				>{sourceTypeLabel(
+			<strong>
+				{sourceTypeLabel(
 					confirmRemove.type,
 					sources.find((s) => s.type === confirmRemove?.type && s.value === confirmRemove?.value)
 						?.meta
-				)}: {confirmRemove.value}</strong
-			> from this group?
+				)}: {confirmRemove.value}
+			</strong> from this group?
 		</p>
 		<div class="pf-v6-u-display-flex pf-v6-u-justify-content-flex-end pf-v6-u-gap-sm">
-			<button class="pf-v6-c-button pf-m-link" type="button" onclick={() => (confirmRemove = null)}
-				>Cancel</button
-			>
-			<button class="pf-v6-c-button pf-m-danger" type="button" onclick={doRemoveSource}
-				>Remove</button
-			>
+			<button class="pf-v6-c-button pf-m-link" type="button" onclick={() => (confirmRemove = null)}>
+				Cancel
+			</button>
+			<button class="pf-v6-c-button pf-m-danger" type="button" onclick={doRemoveSource}>
+				Remove
+			</button>
 		</div>
 	</Modal>
 {/if}

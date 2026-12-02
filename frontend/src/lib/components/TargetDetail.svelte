@@ -108,27 +108,29 @@
 
 			{#if target.url}
 				<div class="td__url">
-					<a href={target.url} target="_blank" rel="noopener noreferrer" class="td__url-link"
-						>{target.url}</a
-					>
+					<a href={target.url} target="_blank" rel="noopener noreferrer" class="td__url-link">
+						{target.url}
+					</a>
 					<button
 						class="pf-v6-c-button pf-m-plain pf-m-sm"
 						aria-label="Copy URL"
 						onclick={() => copyToClipboard(target?.url ?? '', 'url')}
-						>{#if copiedField === 'url'}<svg
+					>
+						{#if copiedField === 'url'}<svg
 								viewBox="0 0 16 16"
 								width="14"
 								height="14"
 								fill="currentColor"
-								><path
+							>
+								<path
 									d="M13.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71l1.96-1.71Z"
-								/></svg
-							>{:else}<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor"
-								><path
+								/>
+							</svg>{:else}<svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor">
+								<path
 									d="M5 2a1 1 0 0 0-1 1v1H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-1h1a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1H5Zm5 9H3V5h1v6a1 1 0 0 0 1 1h5v1Zm2-2H5V3h7v6Z"
-								/></svg
-							>{/if}</button
-					>
+								/>
+							</svg>{/if}
+					</button>
 				</div>
 			{/if}
 
@@ -145,20 +147,26 @@
 								width="12"
 								height="12"
 								fill="currentColor"
-								><path
+							>
+								<path
 									d="M13.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71l1.96-1.71Z"
-								/></svg
-							> Copied{:else}<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"
-								><path
+								/>
+							</svg> Copied{:else}<svg
+								viewBox="0 0 16 16"
+								width="12"
+								height="12"
+								fill="currentColor"
+							>
+								<path
 									d="M5 2a1 1 0 0 0-1 1v1H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-1h1a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1H5Zm5 9H3V5h1v6a1 1 0 0 0 1 1h5v1Zm2-2H5V3h7v6Z"
-								/></svg
-							> Copy{/if}
+								/>
+							</svg> Copy{/if}
 					</button>
 				{/if}
 				{#if target.workshop_guid}
-					<span class="td__guid-badge td__guid-badge--blue"
-						>Workshop/SPL: {target.workshop_guid}</span
-					>
+					<span class="td__guid-badge td__guid-badge--blue">
+						Workshop/SPL: {target.workshop_guid}
+					</span>
 					<button
 						class="td__copy"
 						aria-label="Copy Workshop or SelfPacedLab GUID"
@@ -169,14 +177,20 @@
 								width="12"
 								height="12"
 								fill="currentColor"
-								><path
+							>
+								<path
 									d="M13.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71l1.96-1.71Z"
-								/></svg
-							> Copied{:else}<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"
-								><path
+								/>
+							</svg> Copied{:else}<svg
+								viewBox="0 0 16 16"
+								width="12"
+								height="12"
+								fill="currentColor"
+							>
+								<path
 									d="M5 2a1 1 0 0 0-1 1v1H3a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1v-1h1a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1H5Zm5 9H3V5h1v6a1 1 0 0 0 1 1h5v1Zm2-2H5V3h7v6Z"
-								/></svg
-							> Copy{/if}
+								/>
+							</svg> Copy{/if}
 					</button>
 				{/if}
 				{#if targetCatalogUrl}
@@ -186,38 +200,38 @@
 						rel="noopener noreferrer"
 						class="td__catalog-link"
 					>
-						<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"
-							><path
+						<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+							<path
 								d="M9 2.5a.5.5 0 0 1 .5-.5H13a.5.5 0 0 1 .5.5V6a.5.5 0 0 1-1 0V3.71L8.35 7.85a.5.5 0 1 1-.7-.7L11.79 3H9.5a.5.5 0 0 1-.5-.5ZM3.5 4A1.5 1.5 0 0 0 2 5.5v7A1.5 1.5 0 0 0 3.5 14h7a1.5 1.5 0 0 0 1.5-1.5V9a.5.5 0 0 0-1 0v3.5a.5.5 0 0 1-.5.5h-7a.5.5 0 0 1-.5-.5v-7a.5.5 0 0 1 .5-.5H7a.5.5 0 0 0 0-1H3.5Z"
-							/></svg
-						>
+							/>
+						</svg>
 						View in Catalog
 					</a>
 				{/if}
 				{#if target.tier_used}
-					<span class="pf-v6-c-label pf-m-compact"
-						><span class="pf-v6-c-label__content"
-							><span class="pf-v6-c-label__text">Tier {target.tier_used}</span></span
-						></span
-					>
+					<span class="pf-v6-c-label pf-m-compact">
+						<span class="pf-v6-c-label__content">
+							<span class="pf-v6-c-label__text">Tier {target.tier_used}</span>
+						</span>
+					</span>
 				{/if}
 				{#if target.response_time_ms}
-					<span class="pf-v6-c-label pf-m-compact"
-						><span class="pf-v6-c-label__content"
-							><span class="pf-v6-c-label__text">{target.response_time_ms}ms</span></span
-						></span
-					>
+					<span class="pf-v6-c-label pf-m-compact">
+						<span class="pf-v6-c-label__content">
+							<span class="pf-v6-c-label__text">{target.response_time_ms}ms</span>
+						</span>
+					</span>
 				{/if}
 			</div>
 
 			{#if target.error_message}
 				<div class="pf-v6-c-alert pf-m-danger pf-m-inline td__error">
 					<div class="pf-v6-c-alert__icon">
-						<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"
-							><path
+						<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
+							<path
 								d="M8.58 1.55a.67.67 0 0 0-1.16 0l-6.25 11A.67.67 0 0 0 1.75 14h12.5a.67.67 0 0 0 .58-1.01l-6.25-11ZM8 5.5a.5.5 0 0 1 .5.5v3a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5Zm.56 5.56a.56.56 0 1 1-1.12 0 .56.56 0 0 1 1.12 0Z"
-							/></svg
-						>
+							/>
+						</svg>
 					</div>
 					<h4 class="pf-v6-c-alert__title">Error</h4>
 					<div class="pf-v6-c-alert__description td__error-message">{target.error_message}</div>
@@ -242,17 +256,17 @@
 											class:td__status-icon--fail={!cp.reachable}
 										>
 											{#if cp.reachable}
-												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-													><path
+												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+													<path
 														d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm3.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71Z"
-													/></svg
-												>
+													/>
+												</svg>
 											{:else}
-												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-													><path
+												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+													<path
 														d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.35 4.65a.5.5 0 0 0-.7 0L8 7.29 6.35 5.65a.5.5 0 1 0-.7.7L7.29 8 5.65 9.65a.5.5 0 1 0 .7.7L8 8.71l1.65 1.64a.5.5 0 0 0 .7-.7L8.71 8l1.64-1.65a.5.5 0 0 0 0-.7Z"
-													/></svg
-												>
+													/>
+												</svg>
 											{/if}
 										</span>
 										<span class="td__list-name">{cp.name}</span>
@@ -263,9 +277,9 @@
 													? 'pf-m-green'
 													: 'pf-m-red'}"
 											>
-												<span class="pf-v6-c-label__content"
-													><span class="pf-v6-c-label__text">{cp.status_code}</span></span
-												>
+												<span class="pf-v6-c-label__content">
+													<span class="pf-v6-c-label__text">{cp.status_code}</span>
+												</span>
 											</span>
 										{/if}
 									</div>
@@ -279,11 +293,11 @@
 
 					{#snippet skipIcon(title: string)}
 						<span class="td__status-icon td__status-icon--skip" {title}>
-							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-								><path
+							<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+								<path
 									d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm0 1.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM5 8a.5.5 0 0 1 .5-.5h5a.5.5 0 0 1 0 1h-5A.5.5 0 0 1 5 8Z"
-								/></svg
-							>
+								/>
+							</svg>
 						</span>
 					{/snippet}
 
@@ -305,11 +319,11 @@
 											{@render skipIcon('skipped')}
 										{:else if tab.initial_state === 'deferred' && !tab.reachable}
 											<span class="td__status-icon td__status-icon--deferred" title="deferred">
-												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-													><path
+												<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+													<path
 														d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm0 1.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM8 4a.5.5 0 0 1 .5.5V8h2a.5.5 0 0 1 0 1H8a.5.5 0 0 1-.5-.5v-4A.5.5 0 0 1 8 4Z"
-													/></svg
-												>
+													/>
+												</svg>
 											</span>
 										{:else}
 											<span
@@ -318,17 +332,17 @@
 												class:td__status-icon--fail={!tab.reachable}
 											>
 												{#if tab.reachable}
-													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-														><path
+													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+														<path
 															d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm3.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71Z"
-														/></svg
-													>
+														/>
+													</svg>
 												{:else}
-													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-														><path
+													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+														<path
 															d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.35 4.65a.5.5 0 0 0-.7 0L8 7.29 6.35 5.65a.5.5 0 1 0-.7.7L7.29 8 5.65 9.65a.5.5 0 1 0 .7.7L8 8.71l1.65 1.64a.5.5 0 0 0 .7-.7L8.71 8l1.64-1.65a.5.5 0 0 0 0-.7Z"
-														/></svg
-													>
+														/>
+													</svg>
 												{/if}
 											</span>
 										{/if}
@@ -336,21 +350,21 @@
 										<div class="td__list-badges">
 											{#if tab.is_placeholder}
 												<span class="pf-v6-c-label pf-m-compact">
-													<span class="pf-v6-c-label__content"
-														><span class="pf-v6-c-label__text">placeholder</span></span
-													>
+													<span class="pf-v6-c-label__content">
+														<span class="pf-v6-c-label__text">placeholder</span>
+													</span>
 												</span>
 											{:else if tab.initial_state === 'skip'}
 												<span class="pf-v6-c-label pf-m-compact">
-													<span class="pf-v6-c-label__content"
-														><span class="pf-v6-c-label__text">skip</span></span
-													>
+													<span class="pf-v6-c-label__content">
+														<span class="pf-v6-c-label__text">skip</span>
+													</span>
 												</span>
 											{:else if tab.initial_state === 'deferred'}
 												<span class="pf-v6-c-label pf-m-compact pf-m-blue">
-													<span class="pf-v6-c-label__content"
-														><span class="pf-v6-c-label__text">deferred</span></span
-													>
+													<span class="pf-v6-c-label__content">
+														<span class="pf-v6-c-label__text">deferred</span>
+													</span>
 												</span>
 											{/if}
 											{#if tab.status_code}
@@ -363,16 +377,16 @@
 															? ''
 															: 'pf-m-red'}"
 												>
-													<span class="pf-v6-c-label__content"
-														><span class="pf-v6-c-label__text">{tab.status_code}</span></span
-													>
+													<span class="pf-v6-c-label__content">
+														<span class="pf-v6-c-label__text">{tab.status_code}</span>
+													</span>
 												</span>
 											{/if}
 											{#if tab.status_accepted}
 												<span class="pf-v6-c-label pf-m-compact pf-m-blue">
-													<span class="pf-v6-c-label__content"
-														><span class="pf-v6-c-label__text">auth expected</span></span
-													>
+													<span class="pf-v6-c-label__content">
+														<span class="pf-v6-c-label__text">auth expected</span>
+													</span>
 												</span>
 											{/if}
 											{#if tab.iframe_blocked}
@@ -380,11 +394,11 @@
 													class="td__icon-indicator td__icon-indicator--warn"
 													title="iframe blocked"
 												>
-													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-														><path
+													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+														<path
 															d="M2 3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H9.5l.5 1.5h1a.5.5 0 0 1 0 1h-6a.5.5 0 0 1 0-1h1L6.5 12H3a1 1 0 0 1-1-1V3Zm1.5.5v6h9v-6h-9ZM8.9 7.4l1.45-1.75a.4.4 0 0 0-.05-.56.4.4 0 0 0-.55.05L8 7.22 6.25 5.14a.4.4 0 0 0-.55-.05.4.4 0 0 0-.05.56L7.1 7.4 5.65 9.15a.4.4 0 0 0 .05.56.4.4 0 0 0 .55-.05L8 7.58l1.75 2.08a.4.4 0 0 0 .55.05.4.4 0 0 0 .05-.56L8.9 7.4Z"
-														/></svg
-													>
+														/>
+													</svg>
 												</span>
 											{/if}
 											{#if tab.external}
@@ -392,11 +406,11 @@
 													class="td__icon-indicator td__icon-indicator--muted"
 													title="external link"
 												>
-													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-														><path
+													<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+														<path
 															d="M9 2.5a.5.5 0 0 1 .5-.5H13a.5.5 0 0 1 .5.5V6a.5.5 0 0 1-1 0V3.71L8.35 7.85a.5.5 0 1 1-.7-.7L11.79 3H9.5a.5.5 0 0 1-.5-.5ZM3.5 4A1.5 1.5 0 0 0 2 5.5v7A1.5 1.5 0 0 0 3.5 14h7a1.5 1.5 0 0 0 1.5-1.5V9a.5.5 0 0 0-1 0v3.5a.5.5 0 0 1-.5.5h-7a.5.5 0 0 1-.5-.5v-7a.5.5 0 0 1 .5-.5H7a.5.5 0 0 0 0-1H3.5Z"
-														/></svg
-													>
+														/>
+													</svg>
 												</span>
 											{/if}
 										</div>
@@ -427,17 +441,17 @@
 										class:td__status-icon--fail={qaHealthcheck.status !== 'passed'}
 									>
 										{#if qaHealthcheck.status === 'passed'}
-											<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-												><path
+											<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+												<path
 													d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm3.36 4.65a.5.5 0 0 0-.72-.02L7.2 8.94 5.35 7.17a.5.5 0 1 0-.7.71l2.2 2.12a.5.5 0 0 0 .7-.01l3.8-3.63a.5.5 0 0 0 .01-.71Z"
-												/></svg
-											>
+												/>
+											</svg>
 										{:else}
-											<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"
-												><path
+											<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+												<path
 													d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm2.35 4.65a.5.5 0 0 0-.7 0L8 7.29 6.35 5.65a.5.5 0 1 0-.7.7L7.29 8 5.65 9.65a.5.5 0 1 0 .7.7L8 8.71l1.65 1.64a.5.5 0 0 0 .7-.7L8.71 8l1.64-1.65a.5.5 0 0 0 0-.7Z"
-												/></svg
-											>
+												/>
+											</svg>
 										{/if}
 									</span>
 									<span class="td__list-name">healthcheck.yml</span>
@@ -448,20 +462,20 @@
 													qaHealthcheck.status
 												)}"
 											>
-												<span class="pf-v6-c-label__content"
-													><span class="pf-v6-c-label__text"
-														>{QA_STATUS_LABELS[qaHealthcheck.status] ?? qaHealthcheck.status}</span
-													></span
-												>
+												<span class="pf-v6-c-label__content">
+													<span class="pf-v6-c-label__text">
+														{QA_STATUS_LABELS[qaHealthcheck.status] ?? qaHealthcheck.status}
+													</span>
+												</span>
 											</span>
 										{/if}
 										{#if qaHealthcheck.duration_ms}
 											<span class="pf-v6-c-label pf-m-compact">
-												<span class="pf-v6-c-label__content"
-													><span class="pf-v6-c-label__text"
-														>{formatQaDuration(qaHealthcheck.duration_ms)}</span
-													></span
-												>
+												<span class="pf-v6-c-label__content">
+													<span class="pf-v6-c-label__text">
+														{formatQaDuration(qaHealthcheck.duration_ms)}
+													</span>
+												</span>
 											</span>
 										{/if}
 										{#if qaHealthcheck.log}

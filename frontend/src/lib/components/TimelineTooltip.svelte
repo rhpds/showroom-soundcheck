@@ -47,11 +47,11 @@
 	{#if row.kind === 'multi'}
 		<strong class="tooltip-name">{row.item.display_name}</strong>
 		{#if row.item.requester}
-			<span
-				>User: {row.item
+			<span>
+				User: {row.item
 					.requester}{#if row.item.ordered_by && row.item.ordered_by !== row.item.requester}
-					(by {row.item.ordered_by}){/if}</span
-			>
+					(by {row.item.ordered_by}){/if}
+			</span>
 		{:else if row.item.ordered_by}
 			<span>Ordered by: {row.item.ordered_by}</span>
 		{/if}
@@ -76,10 +76,10 @@
 		<strong class="tooltip-name">{ws.display_name}</strong>
 		{#if ws.kind === 'SelfPacedLab'}<span class="tooltip-spl">SelfPacedLab</span>{/if}
 		{#if ws.requester}
-			<span
-				>User: {ws.requester}{#if ws.ordered_by && ws.ordered_by !== ws.requester}
-					(by {ws.ordered_by}){/if}</span
-			>
+			<span>
+				User: {ws.requester}{#if ws.ordered_by && ws.ordered_by !== ws.requester}
+					(by {ws.ordered_by}){/if}
+			</span>
 		{:else if ws.ordered_by}
 			<span>Ordered by: {ws.ordered_by}</span>
 		{/if}

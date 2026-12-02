@@ -60,13 +60,13 @@
 						</div>
 						<span class="run-list__chevron">
 							{#if expandedRuns.has(run.run_id)}
-								<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"
-									><path d="M3 6l5 5 5-5H3Z" /></svg
-								>
+								<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
+									<path d="M3 6l5 5 5-5H3Z" />
+								</svg>
 							{:else}
-								<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"
-									><path d="M6 3l5 5-5 5V3Z" /></svg
-								>
+								<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
+									<path d="M6 3l5 5-5 5V3Z" />
+								</svg>
 							{/if}
 						</span>
 					</button>
@@ -80,9 +80,9 @@
 										<StatusBadge status={cs.status} size="sm" />
 										<span>{sessionDisplayName(cs)}</span>
 									</span>
-									<span class="run-list__session-stat"
-										>{healthy}/{sessionTargets.length} healthy</span
-									>
+									<span class="run-list__session-stat">
+										{healthy}/{sessionTargets.length} healthy
+									</span>
 								</button>
 							{/each}
 						</div>

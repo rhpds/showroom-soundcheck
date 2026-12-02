@@ -319,8 +319,10 @@
 					onclick={() => {
 						timeWindow = 'all';
 						onchange();
-					}}>All</button
+					}}
 				>
+					All
+				</button>
 				<button
 					class="filter-chip"
 					class:active={timeWindow === 'today'}
@@ -328,8 +330,10 @@
 					onclick={() => {
 						timeWindow = 'today';
 						onchange();
-					}}>Today</button
+					}}
 				>
+					Today
+				</button>
 				<button
 					class="filter-chip"
 					class:active={timeWindow === '24h'}
@@ -337,8 +341,10 @@
 					onclick={() => {
 						timeWindow = '24h';
 						onchange();
-					}}>Next 24h</button
+					}}
 				>
+					Next 24h
+				</button>
 				<button
 					class="filter-chip"
 					class:active={timeWindow === 'week'}
@@ -346,8 +352,10 @@
 					onclick={() => {
 						timeWindow = 'week';
 						onchange();
-					}}>This week</button
+					}}
 				>
+					This week
+				</button>
 			</div>
 		</div>
 
@@ -361,8 +369,10 @@
 						class:active={selectedStatuses.includes(status)}
 						aria-pressed={selectedStatuses.includes(status)}
 						title={STATUS_HINTS[status]}
-						onclick={() => toggleStatus(status)}>{workshopStatusLabel(status)}</button
+						onclick={() => toggleStatus(status)}
 					>
+						{workshopStatusLabel(status)}
+					</button>
 				{/each}
 			</div>
 		</div>
@@ -404,8 +414,10 @@
 							class="filter-chip"
 							class:active={selectedEnvironments.includes(env)}
 							aria-pressed={selectedEnvironments.includes(env)}
-							onclick={() => toggleEnvironment(env)}>{environmentLabel(env)}</button
+							onclick={() => toggleEnvironment(env)}
 						>
+							{environmentLabel(env)}
+						</button>
 					{/each}
 				</div>
 			</div>
@@ -422,8 +434,10 @@
 						onclick={() => {
 							whiteGlove = !whiteGlove;
 							onchange();
-						}}>White-glove</button
+						}}
 					>
+						White-glove
+					</button>
 					<button
 						class="filter-chip"
 						class:active={multiAssetOnly}
@@ -431,8 +445,10 @@
 						onclick={() => {
 							multiAssetOnly = !multiAssetOnly;
 							onchange();
-						}}>Multi-asset</button
+						}}
 					>
+						Multi-asset
+					</button>
 					<button
 						class="filter-chip"
 						class:active={hasFailures}
@@ -440,8 +456,10 @@
 						onclick={() => {
 							hasFailures = !hasFailures;
 							onchange();
-						}}>Has failures</button
+						}}
 					>
+						Has failures
+					</button>
 				</div>
 			</div>
 
@@ -471,8 +489,10 @@
 						onclick={() => {
 							provisionType = 'all';
 							onchange();
-						}}>All</button
+						}}
 					>
+						All
+					</button>
 					<button
 						class="filter-chip"
 						class:active={provisionType === 'self_service'}
@@ -480,8 +500,10 @@
 						onclick={() => {
 							provisionType = 'self_service';
 							onchange();
-						}}>Self-service</button
+						}}
 					>
+						Self-service
+					</button>
 					<button
 						class="filter-chip"
 						class:active={provisionType === 'demo_team'}
@@ -489,8 +511,10 @@
 						onclick={() => {
 							provisionType = 'demo_team';
 							onchange();
-						}}>Demo team</button
+						}}
 					>
+						Demo team
+					</button>
 				</div>
 			</div>
 
@@ -505,8 +529,10 @@
 								class="filter-chip"
 								class:active={selectedClusters.includes(cluster)}
 								onclick={() => toggleCluster(cluster)}
-								aria-pressed={selectedClusters.includes(cluster)}>{cluster}</button
+								aria-pressed={selectedClusters.includes(cluster)}
 							>
+								{cluster}
+							</button>
 						{/each}
 					</div>
 				</div>

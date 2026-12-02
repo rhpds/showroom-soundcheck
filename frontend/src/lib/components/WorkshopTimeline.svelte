@@ -500,15 +500,15 @@
 											{mws.display_name}
 										</a>
 									{:else}
-										<span class="tl-name tl-name--multi" title={mws.display_name}
-											>{mws.display_name}</span
-										>
+										<span class="tl-name tl-name--multi" title={mws.display_name}>
+											{mws.display_name}
+										</span>
 									{/if}
 								</div>
 								<div class="tl-label-line2">
-									<span class="tl-meta"
-										>{mws.children.length} workshops &middot; {mws.number_seats} seats</span
-									>
+									<span class="tl-meta">
+										{mws.children.length} workshops &middot; {mws.number_seats} seats
+									</span>
 									<span class="tl-cluster">{mws.cluster}</span>
 								</div>
 							</div>
@@ -863,9 +863,9 @@
 											{tItem.item.display_name}
 										</a>
 									{:else}
-										<span class="tl-name" title={tItem.item.display_name}
-											>{tItem.item.display_name}</span
-										>
+										<span class="tl-name" title={tItem.item.display_name}>
+											{tItem.item.display_name}
+										</span>
 									{/if}
 								</div>
 								<div class="tl-label-line2">
