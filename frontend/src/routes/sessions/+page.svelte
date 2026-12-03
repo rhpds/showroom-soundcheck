@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
 	import { listSessions, deleteSession, toggleSessionPin } from '$lib/api';
 	import { relativeTime } from '$lib/utils';
+	import { createSessionListStatusManager } from '$lib/sessionListStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
 	import type { SessionListItem, PaginatedResponse } from '$lib/types';
@@ -22,6 +24,19 @@
 	$effect(() => {
 		void pageData.sessions;
 		localData = null;
+	});
+
+	// Live-updates row status via SSE as in-flight sessions complete, so the
+	// list doesn't require a manual reload to move off "Running" (matching
+	// the streaming-first pattern already used on the session detail page).
+	const statusManager = createSessionListStatusManager();
+
+	$effect(() => {
+		statusManager.sync(data.items);
+	});
+
+	onDestroy(() => {
+		statusManager.destroy();
 	});
 
 	function syncFiltersToUrl() {
@@ -273,7 +288,10 @@
 						{/if}
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Status">
-						<StatusBadge status={session.status} size="sm" />
+						<StatusBadge
+							status={statusManager.overrides[session.session_id] ?? session.status}
+							size="sm"
+						/>
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Source">
 						<span class="source-label">{session.display_label}</span>
