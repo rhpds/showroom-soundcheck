@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
 	import { listGroups, deleteGroup, toggleGroupPin } from '$lib/api';
 	import { relativeTime } from '$lib/utils';
+	import { createGroupListStatusManager } from '$lib/groupListStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
 	import type { GroupListItem, PaginatedResponse } from '$lib/types';
@@ -22,6 +24,19 @@
 	$effect(() => {
 		void pageData.groups;
 		localData = null;
+	});
+
+	// Live-updates row status via SSE as in-flight group runs complete, so the
+	// list doesn't require a manual reload to move off "Running" (matching
+	// the streaming-first pattern already used on the group detail page).
+	const statusManager = createGroupListStatusManager();
+
+	$effect(() => {
+		statusManager.sync(data.items);
+	});
+
+	onDestroy(() => {
+		statusManager.destroy();
 	});
 
 	function syncFiltersToUrl() {
@@ -244,7 +259,10 @@
 						</a>
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Status">
-						<StatusBadge status={group.status} size="sm" />
+						<StatusBadge
+							status={statusManager.overrides[group.group_id] ?? group.status}
+							size="sm"
+						/>
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Sources">
 						{group.source_count} source{group.source_count !== 1 ? 's' : ''}
