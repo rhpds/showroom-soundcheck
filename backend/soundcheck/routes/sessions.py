@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
@@ -14,6 +15,7 @@ from ..database import DbSession, async_session_factory
 from ..models import CheckResult, CheckSession, SessionTarget
 from ..schemas import (
     CheckRedirectResponse,
+    IdentifierStr,
     PaginatedResponse,
     PinnedResponse,
     SessionCreate,
@@ -28,7 +30,7 @@ from ..services import session_service
 from ..utils import InputValidationError, parse_check_params
 from ..worker import queue
 from ._serializers import result_to_public, session_to_list_item, session_to_public, target_to_public
-from ._sse import sse_capacity_guard
+from ._sse import sse_capacity_guard, stream_status_changes
 
 _sse_semaphore = asyncio.Semaphore(MAX_SSE_CONNECTIONS)
 _sse_guard = sse_capacity_guard(_sse_semaphore)
@@ -122,6 +124,53 @@ async def list_sessions(
         page=page,
         per_page=per_page,
     )
+
+
+async def _fetch_session_statuses(session_ids: Sequence[str]) -> dict[str, str]:
+    async with async_session_factory() as db:
+        return await session_service.fetch_session_statuses(db, session_ids)
+
+
+# Pub/sub event types (tasks/orchestration.py) after which a session's own
+# `status` has just changed: pending -> running, and running -> completed/failed.
+# Per-target events (target_update, targets_running) never change it.
+_SESSION_STATUS_EVENTS = frozenset({"session_running", "session_complete"})
+
+
+# Not `/status-stream`: that is a single segment under /sessions, so it would be
+# matched by the dev gateway's `GET /api/sessions/{session_id}` allowlist rule
+# and exposed to external API keys. Two segments here keeps it internal, and the
+# route is declared before `/{session_id}` regardless.
+@router.get(
+    "/stream/status",
+    response_class=EventSourceResponse,
+    dependencies=[Depends(_sse_guard)],
+)
+async def stream_session_statuses(
+    request: Request,
+    ids: Annotated[list[IdentifierStr], Query(min_length=1, max_length=100)],
+) -> AsyncIterator[ServerSentEvent]:
+    """One SSE stream of status changes for the sessions on a list page.
+
+    Replaces opening `/{session_id}/stream` per row: see stream_status_changes
+    for the protocol. Pass the ids as repeated `ids=` query parameters (max 100,
+    matching the list endpoint's `per_page` cap).
+    """
+    # aclosing so a client disconnect closes the inner generator immediately,
+    # running its pub/sub cleanup, rather than whenever it is garbage-collected.
+    async with aclosing(
+        stream_status_changes(
+            request,
+            redis=queue.redis,
+            channel_prefix="session",
+            ids=ids,
+            fetch_statuses=_fetch_session_statuses,
+            active_statuses=session_service.SESSION_ACTIVE_STATUSES,
+            refresh_on=_SESSION_STATUS_EVENTS,
+        )
+    ) as events:
+        async for event in events:
+            yield event
 
 
 @router.get("/workshop/{workshop_guid}", response_model=CheckRedirectResponse)
