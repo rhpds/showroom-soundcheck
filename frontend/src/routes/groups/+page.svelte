@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
-	import { listGroups, deleteGroup, toggleGroupPin } from '$lib/api';
+	import { listGroups, deleteGroup, toggleGroupPin, groupStatusStream } from '$lib/api';
 	import { relativeTime } from '$lib/utils';
-	import { createGroupListStatusManager } from '$lib/groupListStatuses.svelte';
+	import { createListStatusManager, isGroupInProgress } from '$lib/listStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
 	import type { GroupListItem, PaginatedResponse } from '$lib/types';
@@ -26,13 +26,19 @@
 		localData = null;
 	});
 
-	// Live-updates row status via SSE as in-flight group runs complete, so the
-	// list doesn't require a manual reload to move off "Running" (matching
-	// the streaming-first pattern already used on the group detail page).
-	const statusManager = createGroupListStatusManager();
+	// Live-updates row status over one multiplexed SSE connection for all
+	// running groups, so the list doesn't need a manual reload to move off
+	// "Running".
+	const statusManager = createListStatusManager({
+		open: groupStatusStream,
+		isActive: isGroupInProgress
+	});
 
 	$effect(() => {
-		statusManager.sync(data.items);
+		const rows = data.items.map((g) => ({ id: g.group_id, status: g.status }));
+		// untrack: sync() reads the manager's own state, which this effect must
+		// not re-run on (it would on every SSE update).
+		untrack(() => statusManager.sync(rows));
 	});
 
 	onDestroy(() => {

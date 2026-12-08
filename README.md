@@ -239,6 +239,7 @@ frontend/src/                   # SvelteKit SPA + PatternFly 6
     ├── types.ts                # TypeScript types
     ├── utils.ts                # Relative time formatting + workshop filter helpers
     ├── checkStatuses.svelte.ts # Runes-based per-workshop check status tracking (SSE)
+    ├── listStatuses.svelte.ts  # Runes-based live row status for the sessions/groups lists (one multiplexed SSE connection)
     ├── actions/                # Svelte use: actions (portal, focusTrap)
     └── components/             # Shared UI components
 ```
