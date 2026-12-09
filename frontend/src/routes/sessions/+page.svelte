@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
-	import { listSessions, deleteSession, toggleSessionPin } from '$lib/api';
+	import { listSessions, deleteSession, toggleSessionPin, sessionStatusStream } from '$lib/api';
 	import { relativeTime } from '$lib/utils';
+	import { createListStatusManager, isSessionInProgress } from '$lib/listStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
 	import type { SessionListItem, PaginatedResponse } from '$lib/types';
@@ -22,6 +24,25 @@
 	$effect(() => {
 		void pageData.sessions;
 		localData = null;
+	});
+
+	// Live-updates row status over one multiplexed SSE connection for all
+	// in-flight rows, so the list doesn't need a manual reload to move off
+	// "Running".
+	const statusManager = createListStatusManager({
+		open: sessionStatusStream,
+		isActive: isSessionInProgress
+	});
+
+	$effect(() => {
+		const rows = data.items.map((s) => ({ id: s.session_id, status: s.status }));
+		// untrack: sync() reads the manager's own state, which this effect must
+		// not re-run on (it would on every SSE update).
+		untrack(() => statusManager.sync(rows));
+	});
+
+	onDestroy(() => {
+		statusManager.destroy();
 	});
 
 	function syncFiltersToUrl() {
@@ -273,7 +294,10 @@
 						{/if}
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Status">
-						<StatusBadge status={session.status} size="sm" />
+						<StatusBadge
+							status={statusManager.overrides[session.session_id] ?? session.status}
+							size="sm"
+						/>
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Source">
 						<span class="source-label">{session.display_label}</span>

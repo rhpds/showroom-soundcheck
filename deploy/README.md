@@ -297,6 +297,7 @@ Deliberately **not** exposed, despite living under the same paths:
 | `POST` | `/api/sessions/{id}/clone` | not needed by any machine client |
 | `GET` | `/api/sessions` | lists **every** session in the system |
 | `GET` | `/api/sessions/{id}/stream` | SSE; see the polling guidance below |
+| `GET` | `/api/sessions/stream/status`, `/api/groups/stream/status` | multiplexed SSE for the UI's list pages. Kept to two path segments so the `{session_id}` rule above can never match it |
 | *(all)* | `/api/groups/...` | create/delete/mutate groups |
 | `GET` | `/api/workshops`, `/api/config/clusters` | live multi-cluster Babylon state |
 

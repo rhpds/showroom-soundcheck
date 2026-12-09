@@ -238,6 +238,24 @@ export function groupStream(groupId: string): EventSource {
 	return new EventSource(`${BASE}/groups/${groupId}/stream`);
 }
 
+// One multiplexed stream for a whole list page's in-flight rows (max 100 ids,
+// the backend's per_page cap), instead of a stream per row -- see
+// stream_status_changes() in backend routes/_sse.py. Events carry
+// `{ statuses: { [id]: status } }`.
+function statusStream(resource: 'sessions' | 'groups', ids: string[]): EventSource {
+	const params = new URLSearchParams();
+	for (const id of ids) params.append('ids', id);
+	return new EventSource(`${BASE}/${resource}/stream/status?${params.toString()}`);
+}
+
+export function sessionStatusStream(ids: string[]): EventSource {
+	return statusStream('sessions', ids);
+}
+
+export function groupStatusStream(ids: string[]): EventSource {
+	return statusStream('groups', ids);
+}
+
 export async function checkRedirect(params: URLSearchParams, init?: RequestInit): Promise<string> {
 	const resp = await fetchJson<{ session_id: string }>(`${BASE}/check?${params.toString()}`, init);
 	return resp.session_id;

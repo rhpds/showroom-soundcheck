@@ -98,7 +98,7 @@ Group management actions: rename, add/remove sources, sync metadata from Babylon
 
 ### Session Management
 
-Sessions support clone (re-run with same inputs), pin/unpin, and delete. Live results stream via SSE. A target may report **degraded** status when deferred tabs fail but all active tabs pass.
+Sessions support clone (re-run with same inputs), pin/unpin, and delete. Live results stream via SSE, and the sessions and groups list pages live-update each row's status over a single multiplexed SSE connection (`GET /api/{sessions,groups}/stream/status?ids=…`). A target may report **degraded** status when deferred tabs fail but all active tabs pass.
 
 Stale sessions (stuck in `running` for >30 minutes) are automatically cleaned up on startup and periodically by the sweep cron task.
 
@@ -178,7 +178,7 @@ npm run dev
 | `LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 | `ENVIRONMENT` | `development` | Deployment environment name. In any value other than `development`, startup fails closed if neither `POSTGRES_PASSWORD` nor `DATABASE_URL` is set (instead of silently using default credentials) |
 | `ENABLE_DOCS` | `true` | Whether to expose `/docs`, `/redoc`, and `/openapi.json` |
-| `MAX_SSE_CONNECTIONS` | `200` | Max concurrent SSE connections (session/group streams); additional connections receive `503` |
+| `MAX_SSE_CONNECTIONS` | `200` | Max concurrent SSE connections (session/group streams, including the list-page status streams, which take one slot per open list page rather than per row); additional connections receive `503` |
 | `QA_HEALTHCHECK_TIMEOUT` | `90` | Max seconds to wait for a showroom's qa-automation healthcheck stream to finish (see [QA Automation Healthcheck](#qa-automation-healthcheck) below) |
 
 #### Babylon
@@ -206,13 +206,13 @@ backend/soundcheck/
 ├── utils.py                    # Input parsing, URL validation
 ├── worker.py                   # SAQ queue definitions
 ├── routes/
-│   ├── sessions.py             # Session CRUD + SSE + GET /sessions/workshop/{guid} get-or-create
-│   ├── groups.py               # Group CRUD + run management
+│   ├── sessions.py             # Session CRUD + SSE (+ /sessions/stream/status list-page status stream) + GET /sessions/workshop/{guid} get-or-create
+│   ├── groups.py               # Group CRUD + run management (+ /groups/stream/status list-page status stream)
 │   ├── workshops.py            # Workshop dashboard: list/filter Workshop CRDs, check-status lookup
 │   ├── health.py                # /api/ping, /api/health, /api/config/clusters
 │   ├── check.py                 # Deep-link /api/check redirect
 │   ├── _serializers.py          # Model → schema serialization helpers
-│   └── _sse.py                  # Shared SSE connection-limit guard (`MAX_SSE_CONNECTIONS`)
+│   └── _sse.py                  # Shared SSE helpers: connection-limit guard (`MAX_SSE_CONNECTIONS`) + multiplexed status-stream generator
 ├── services/
 │   ├── check_service.py        # Two-tier health check logic
 │   ├── babylon_service.py      # GUID/workshop/pool → URL resolution
@@ -239,6 +239,7 @@ frontend/src/                   # SvelteKit SPA + PatternFly 6
     ├── types.ts                # TypeScript types
     ├── utils.ts                # Relative time formatting + workshop filter helpers
     ├── checkStatuses.svelte.ts # Runes-based per-workshop check status tracking (SSE)
+    ├── listStatuses.svelte.ts  # Runes-based live row status for the sessions/groups lists (one multiplexed SSE connection)
     ├── actions/                # Svelte use: actions (portal, focusTrap)
     └── components/             # Shared UI components
 ```

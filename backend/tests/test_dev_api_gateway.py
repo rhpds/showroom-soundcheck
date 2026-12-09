@@ -97,6 +97,11 @@ class TestPathScoping:
             "/api/sessions",  # list-all: enumerates every session in the system
             "/api/sessions/workshop/jr2pja",
             "/api/sessions/s1/stream",
+            # List-page status streams. Deliberately two segments: a one-segment
+            # path like /api/sessions/status-stream would match the
+            # `GET /api/sessions/{session_id}` rule and be exposed to dev keys.
+            "/api/sessions/stream/status",
+            "/api/groups/stream/status",
             "/",
         ],
     )

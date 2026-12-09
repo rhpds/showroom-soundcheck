@@ -2,8 +2,9 @@
 
 import asyncio
 import time
-from collections.abc import AsyncIterator
-from typing import Literal
+from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
@@ -18,6 +19,7 @@ from ..schemas import (
     GroupListItem,
     GroupPublic,
     GroupRename,
+    IdentifierStr,
     NameResponse,
     PaginatedResponse,
     PinnedResponse,
@@ -36,7 +38,7 @@ from ._serializers import (
     session_to_list_item,
     target_to_public,
 )
-from ._sse import sse_capacity_guard
+from ._sse import sse_capacity_guard, stream_status_changes
 
 router = APIRouter(prefix="/groups", tags=["groups"])
 
@@ -121,6 +123,50 @@ async def list_groups(
         page=page,
         per_page=per_page,
     )
+
+
+async def _fetch_group_statuses(group_ids: Sequence[str]) -> dict[str, str]:
+    async with async_session_factory() as db:
+        return await session_service.fetch_group_statuses(db, group_ids)
+
+
+# Pub/sub event type (tasks/orchestration.py, tasks/checks.py) published after
+# a session finalizes and its run may have finalized the group: the only point
+# at which a *running* group's own `status` changes under a watcher. Starting a
+# run sets `running` synchronously in the POST handler, with no event.
+_GROUP_STATUS_EVENTS = frozenset({"group_updated"})
+
+
+# Two segments (not `/status-stream`) to stay out of the `/{group_id}` shape --
+# see the matching comment in routes/sessions.py.
+@router.get(
+    "/stream/status",
+    response_class=EventSourceResponse,
+    dependencies=[Depends(_sse_guard)],
+)
+async def stream_group_statuses(
+    request: Request,
+    ids: Annotated[list[IdentifierStr], Query(min_length=1, max_length=100)],
+) -> AsyncIterator[ServerSentEvent]:
+    """One SSE stream of status changes for the groups on a list page.
+
+    Replaces opening `/{group_id}/stream` per row (each of which re-queries the
+    full GroupDetail on every event): see stream_status_changes for the
+    protocol. Pass the ids as repeated `ids=` query parameters (max 100).
+    """
+    async with aclosing(
+        stream_status_changes(
+            request,
+            redis=queue.redis,
+            channel_prefix="group",
+            ids=ids,
+            fetch_statuses=_fetch_group_statuses,
+            active_statuses=session_service.GROUP_ACTIVE_STATUSES,
+            refresh_on=_GROUP_STATUS_EVENTS,
+        )
+    ) as events:
+        async for event in events:
+            yield event
 
 
 async def _fetch_group_detail(group_id: str) -> GroupDetail | None:

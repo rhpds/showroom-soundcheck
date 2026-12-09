@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import timedelta
 
 from sqlalchemy import delete, func, text
@@ -32,6 +33,15 @@ from .babylon_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Statuses that mean "more status changes are still coming" for the list-page
+# status streams. A session is `pending` only briefly (queued, not yet picked
+# up), so it counts. A *group* sits in `pending` indefinitely if it was
+# created but never run, so only `running` counts -- the same rule the group
+# detail stream uses (routes/groups.py `_group_has_active`) -- or every
+# never-run group on screen would hold a stream open for nothing.
+SESSION_ACTIVE_STATUSES = frozenset({"pending", "running"})
+GROUP_ACTIVE_STATUSES = frozenset({"running"})
 
 # Mirrors routes/workshops.py _CHECK_STATUS_QUERY — latest session containing a workshop GUID.
 _LATEST_SESSION_FOR_WORKSHOP_QUERY = text("""
@@ -155,6 +165,34 @@ async def fetch_session_summary(db: AsyncSession, sid: str) -> tuple[CheckSessio
         .group_by(SessionTarget.status)  # type: ignore[arg-type]
     )
     return cs, {status: count for status, count in rows.all()}
+
+
+async def fetch_session_statuses(db: AsyncSession, session_ids: Sequence[str]) -> dict[str, str]:
+    """Map session_id -> status for the given ids. Unknown (e.g. deleted) ids are omitted.
+
+    One narrow query -- no targets/results -- for the list-page status stream,
+    which only ever needs the session's own status.
+    """
+    if not session_ids:
+        return {}
+    rows = await db.execute(
+        select(CheckSession.session_id, CheckSession.status).where(
+            CheckSession.session_id.in_(session_ids)  # type: ignore[attr-defined]
+        )
+    )
+    return {sid: status for sid, status in rows.all()}
+
+
+async def fetch_group_statuses(db: AsyncSession, group_ids: Sequence[str]) -> dict[str, str]:
+    """Map group_id -> status for the given ids. Unknown (e.g. deleted) ids are omitted."""
+    if not group_ids:
+        return {}
+    rows = await db.execute(
+        select(SessionGroup.group_id, SessionGroup.status).where(
+            SessionGroup.group_id.in_(group_ids)  # type: ignore[attr-defined]
+        )
+    )
+    return {gid: status for gid, status in rows.all()}
 
 
 async def fetch_session_data(db: AsyncSession, sid: str) -> dict:

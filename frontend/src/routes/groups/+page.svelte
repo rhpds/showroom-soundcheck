@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { onDestroy, untrack } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
-	import { listGroups, deleteGroup, toggleGroupPin } from '$lib/api';
+	import { listGroups, deleteGroup, toggleGroupPin, groupStatusStream } from '$lib/api';
 	import { relativeTime } from '$lib/utils';
+	import { createListStatusManager, isGroupInProgress } from '$lib/listStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
 	import type { GroupListItem, PaginatedResponse } from '$lib/types';
@@ -22,6 +24,25 @@
 	$effect(() => {
 		void pageData.groups;
 		localData = null;
+	});
+
+	// Live-updates row status over one multiplexed SSE connection for all
+	// running groups, so the list doesn't need a manual reload to move off
+	// "Running".
+	const statusManager = createListStatusManager({
+		open: groupStatusStream,
+		isActive: isGroupInProgress
+	});
+
+	$effect(() => {
+		const rows = data.items.map((g) => ({ id: g.group_id, status: g.status }));
+		// untrack: sync() reads the manager's own state, which this effect must
+		// not re-run on (it would on every SSE update).
+		untrack(() => statusManager.sync(rows));
+	});
+
+	onDestroy(() => {
+		statusManager.destroy();
 	});
 
 	function syncFiltersToUrl() {
@@ -244,7 +265,10 @@
 						</a>
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Status">
-						<StatusBadge status={group.status} size="sm" />
+						<StatusBadge
+							status={statusManager.overrides[group.group_id] ?? group.status}
+							size="sm"
+						/>
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Sources">
 						{group.source_count} source{group.source_count !== 1 ? 's' : ''}

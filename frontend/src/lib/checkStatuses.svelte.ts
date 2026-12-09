@@ -40,14 +40,25 @@ export function createCheckStatusManager(getWorkshopIds: () => string[]) {
 	const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const retryCounts = new Map<string, number>();
 
-	function closeStream(workshopId: string) {
+	// closeSocket/clearRetryTimer leave the retry counter alone: reconnecting
+	// must not look like a fresh start, or every failure is "attempt 1" and
+	// backoff/give-up never engage. closeStream() is the full reset.
+	function closeSocket(workshopId: string) {
 		streams.get(workshopId)?.close();
 		streams.delete(workshopId);
+	}
+
+	function clearRetryTimer(workshopId: string) {
 		const timer = retryTimers.get(workshopId);
 		if (timer) {
 			clearTimeout(timer);
 			retryTimers.delete(workshopId);
 		}
+	}
+
+	function closeStream(workshopId: string) {
+		closeSocket(workshopId);
+		clearRetryTimer(workshopId);
 		retryCounts.delete(workshopId);
 	}
 
@@ -64,7 +75,8 @@ export function createCheckStatusManager(getWorkshopIds: () => string[]) {
 	}
 
 	function watchSession(workshopId: string, sessionId: string, createdAt: string) {
-		closeStream(workshopId);
+		closeSocket(workshopId);
+		clearRetryTimer(workshopId);
 		const es = sessionStream(sessionId);
 		streams.set(workshopId, es);
 
@@ -72,7 +84,10 @@ export function createCheckStatusManager(getWorkshopIds: () => string[]) {
 			try {
 				const update = JSON.parse(event.data);
 				const status = update?.session?.status as CheckSessionStatus | undefined;
-				if (status) applyUpdate(workshopId, sessionId, status, createdAt);
+				if (status) {
+					retryCounts.delete(workshopId); // a delivered event means the connection works
+					applyUpdate(workshopId, sessionId, status, createdAt);
+				}
 			} catch (e) {
 				console.error('Failed to parse check-status SSE message', e);
 			}
@@ -85,12 +100,19 @@ export function createCheckStatusManager(getWorkshopIds: () => string[]) {
 		});
 
 		es.onerror = () => {
-			closeStream(workshopId);
+			closeSocket(workshopId);
 			const entry = statuses[workshopId];
-			if (entry?.status === 'completed' || entry?.status === 'failed') return;
+			if (entry?.status === 'completed' || entry?.status === 'failed') {
+				retryCounts.delete(workshopId);
+				return;
+			}
 
 			const attempt = (retryCounts.get(workshopId) ?? 0) + 1;
-			if (attempt > MAX_RETRIES) return; // give up; the next load() (manual refresh) will pick up the final state
+			if (attempt > MAX_RETRIES) {
+				// give up; the next load() (manual refresh) will pick up the final state
+				retryCounts.delete(workshopId);
+				return;
+			}
 			retryCounts.set(workshopId, attempt);
 			const jitter = Math.random() * 1000;
 			const delay = Math.min(1000 * 2 ** attempt + jitter, 30000);
