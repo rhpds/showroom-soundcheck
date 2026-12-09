@@ -13,7 +13,12 @@ from sqlmodel import select
 from ..config import QA_HEALTHCHECK_TIMEOUT, VERIFY_SSL
 from ..models import CheckResult, SessionTarget
 from ..services.check_service import TargetCheckResult, check_single_target, create_client
-from ..services.session_service import _try_finalize_group_run, _try_finalize_session
+from ..services.session_service import (
+    _try_finalize_group_run,
+    _try_finalize_session,
+    mark_session_started,
+    mark_target_started,
+)
 from ..utils import sanitize_error, utc_now
 from . import TaskContext
 from .events import publish_group_event, publish_session_event
@@ -34,6 +39,19 @@ async def check_target(
     session_factory = ctx["session_factory"]
     redis = ctx["redis"]
     _rid = request_id or session_id
+
+    # Record that a worker actually picked this job up (queued -> running).
+    # Compare-and-set so only the first of the many concurrent check_target
+    # jobs publishes session_running, and a duplicate/retried job is harmless.
+    # This bookkeeping must never stop the health check: log and continue.
+    try:
+        if await mark_target_started(session_factory, target_id):
+            await publish_session_event(redis, session_id, "target_started", {"target_id": target_id})
+        if await mark_session_started(session_factory, session_id):
+            await publish_session_event(redis, session_id, "session_running", {})
+            await publish_group_event(redis, group_id, "session_running")
+    except Exception:
+        logger.exception("Failed to record check start for target %s", target_id, extra={"request_id": _rid})
 
     async with create_client(verify_ssl=VERIFY_SSL) as client:
         try:

@@ -20,6 +20,7 @@
 		unhealthy: 'Unhealthy',
 		failed: 'Issues Found',
 		running: 'Running',
+		queued: 'Queued',
 		pending: 'Pending',
 		provisioning: 'Provisioning'
 	};
@@ -53,7 +54,7 @@
 			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" class="status-badge__spin">
 				<path d="M8 1.5a6.5 6.5 0 1 0 6.5 6.5h-1.3A5.2 5.2 0 1 1 8 2.8V1.5Z" />
 			</svg>
-		{:else if status === 'pending'}
+		{:else if status === 'pending' || status === 'queued'}
 			<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
 				<path
 					d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm.5 3a.5.5 0 0 0-1 0v4.25l2.9 1.74a.5.5 0 0 0 .51-.86L8.5 7.68V4Z"

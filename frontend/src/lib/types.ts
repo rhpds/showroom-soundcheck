@@ -6,22 +6,24 @@ export type Status =
 	| 'unhealthy'
 	| 'failed'
 	| 'running'
+	| 'queued'
 	| 'pending'
 	| 'provisioning';
 
 export const ISSUE_STATUSES: Status[] = ['error', 'unhealthy', 'degraded'];
-export const IN_PROGRESS_STATUSES: Status[] = ['running', 'pending', 'provisioning'];
+export const IN_PROGRESS_STATUSES: Status[] = ['running', 'queued', 'pending', 'provisioning'];
 export const TERMINAL_STATUSES: Status[] = ['healthy', 'degraded', 'unhealthy', 'error'];
 export const STATUS_SORT_ORDER: Record<Status, number> = {
 	running: 0,
 	error: 1,
 	degraded: 2,
 	provisioning: 3,
-	pending: 4,
-	unhealthy: 5,
-	healthy: 6,
-	completed: 7,
-	failed: 8
+	queued: 4,
+	pending: 5,
+	unhealthy: 6,
+	healthy: 7,
+	completed: 8,
+	failed: 9
 };
 
 type ProvisionStatus = 'provisioning' | 'ready' | 'destroying' | 'provision-failed' | 'unhealthy';
@@ -308,7 +310,7 @@ export interface WorkshopListResponse {
 // Workshop Check Status
 // ---------------------------------------------------------------------------
 
-export type CheckSessionStatus = 'pending' | 'running' | 'completed' | 'failed';
+export type CheckSessionStatus = 'pending' | 'queued' | 'running' | 'completed' | 'failed';
 
 export interface WorkshopCheckStatusEntry {
 	status: CheckSessionStatus;
@@ -339,6 +341,7 @@ export function statusColor(status: Status): StatusColor {
 			return 'red';
 		case 'running':
 			return 'blue';
+		case 'queued':
 		case 'pending':
 			return 'gold';
 		case 'provisioning':

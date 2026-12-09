@@ -134,6 +134,7 @@ class SessionTargetCounts(BaseModel):
     error: int = 0
     provisioning: int = 0
     pending: int = 0
+    queued: int = 0
     running: int = 0
 
 

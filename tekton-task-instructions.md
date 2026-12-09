@@ -130,14 +130,14 @@ X-API-Key: <key>
 {"session_id":"10981ce5-...","name":"phase1-e2e","display_label":"user1, user2",
  "status":"completed","reason":"ok","terminal":true,
  "counts":{"healthy":2,"unhealthy":0,"degraded":0,"error":0,
-           "provisioning":0,"pending":0,"running":0},
+           "provisioning":0,"pending":0,"queued":0,"running":0},
  "total":2,"created_at":"...","completed_at":"..."}
 ```
 
 | Field | Use |
 |---|---|
 | `terminal` | `true` once finished — **this is your loop exit condition** |
-| `status` | `completed` \| `failed` once terminal |
+| `status` | `completed` \| `failed` once terminal; `pending` \| `queued` \| `running` before that |
 | `reason` | why (§3.3) — `null` until terminal |
 | `counts` | per-status tally, for the summary line you print |
 | `total` | number of targets |
@@ -327,8 +327,9 @@ Full per-target detail belongs in **stdout**, not results.
 ### 6.1 Distinguish infrastructure flakes from real failures
 
 A background sweep (`cleanup_stale_sessions`, cron every 5 min) marks any
-session stuck in `running` for **>10 minutes** as `failed`. That is **not** a
-health-check failure — the run was abandoned server-side and proved nothing.
+session stuck in `queued` or `running` for **>10 minutes** as `failed`. That is
+**not** a health-check failure — the run was abandoned server-side and proved
+nothing.
 
 The API tells you directly: such sessions carry `reason: "timed_out"`. You do
 not need to infer it from target state.
@@ -493,7 +494,7 @@ Final summary body:
   "reason": "ok",
   "terminal": true,
   "counts": {"healthy": 2, "unhealthy": 0, "degraded": 0, "error": 0,
-             "provisioning": 0, "pending": 0, "running": 0},
+             "provisioning": 0, "pending": 0, "queued": 0, "running": 0},
   "total": 2,
   "created_at": "2026-12-01T04:25:34.861109Z",
   "completed_at": "2026-12-01T04:25:37.608322Z"

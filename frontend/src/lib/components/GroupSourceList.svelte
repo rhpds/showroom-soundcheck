@@ -143,6 +143,7 @@
 			unhealthy: { label: 'Unhealthy', color: 'pf-m-red' },
 			failed: { label: 'Issues Found', color: 'pf-m-red' },
 			running: { label: 'Running', color: 'pf-m-blue' },
+			queued: { label: 'Queued', color: 'pf-m-gold' },
 			pending: { label: 'Pending', color: 'pf-m-gold' },
 			not_found: { label: 'Not Found', color: 'pf-m-red' },
 			lookup_error: { label: 'Lookup Error', color: 'pf-m-red' },
