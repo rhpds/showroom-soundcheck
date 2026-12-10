@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
 	import { getSession, getTargetResults, cloneSession, sessionStream } from '$lib/api';
+	import { applySessionUpdate as mergeSessionUpdate } from '$lib/sessionMerge';
 	import { formatDuration, formatTimestamp, sessionRuntimeMs } from '$lib/utils';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
@@ -124,11 +125,9 @@
 				console.error('Ignoring malformed SSE session update (missing targets/results)', update);
 				return;
 			}
-			data = {
-				session: update.session ?? { ...data.session, status: update.status },
-				targets: update.targets,
-				results: update.results
-			};
+			// A `partial` event (delta mode) holds only the changed targets and is
+			// merged in; anything else is the complete set and replaces it.
+			data = mergeSessionUpdate(data, update);
 		} catch (e) {
 			console.error('Failed to parse SSE message', e);
 		}

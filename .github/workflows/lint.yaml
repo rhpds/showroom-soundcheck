@@ -79,3 +79,6 @@ jobs:
 
       - name: Node server tests
         run: npm run test:server
+
+      - name: Unit tests
+        run: npm run test:unit

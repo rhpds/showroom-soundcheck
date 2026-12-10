@@ -264,8 +264,16 @@ export async function getWorkshopCheckStatuses(
 	return resp.statuses;
 }
 
+/**
+ * Live progress stream for one session.
+ *
+ * Always opens in delta mode: a full snapshot first, then `partial` events
+ * holding only the changed targets (see `applySessionUpdate` in sessionMerge.ts).
+ * A backend that predates delta mode ignores the parameter and sends complete
+ * snapshots, which the same code handles.
+ */
 export function sessionStream(sessionId: string): EventSource {
-	return new EventSource(`${BASE}/sessions/${sessionId}/stream`);
+	return new EventSource(`${BASE}/sessions/${sessionId}/stream?mode=delta`);
 }
 
 export function groupStream(groupId: string): EventSource {
