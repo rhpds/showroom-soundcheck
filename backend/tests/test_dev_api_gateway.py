@@ -97,6 +97,9 @@ class TestPathScoping:
             "/api/sessions",  # list-all: enumerates every session in the system
             "/api/sessions/workshop/jr2pja",
             "/api/sessions/s1/stream",
+            # Lazy per-target detail (UI only). Five segments, so the
+            # `{session_id}` rule above can't match it.
+            "/api/sessions/s1/targets/10/results",
             # List-page status streams. Deliberately two segments: a one-segment
             # path like /api/sessions/status-stream would match the
             # `GET /api/sessions/{session_id}` rule and be exposed to dev keys.
