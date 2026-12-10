@@ -290,7 +290,7 @@
 					class="pf-v6-c-skeleton pf-m-text-lg"
 					style="--pf-v6-c-skeleton--Width: 100px; margin-bottom: 12px"
 				></div>
-				{#each [280, 260, 270, 250] as w}
+				{#each [280, 260, 270, 250] as w, i (i)}
 					<div class="skeleton-row">
 						<div
 							class="pf-v6-c-skeleton"

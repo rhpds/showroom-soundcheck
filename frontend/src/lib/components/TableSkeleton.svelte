@@ -27,7 +27,7 @@
 				{#if showPin}
 					<th class="pf-v6-c-table__th col-pin" aria-label="Pin"></th>
 				{/if}
-				{#each headers as header}
+				{#each headers as header (header)}
 					<th class="pf-v6-c-table__th">{header}</th>
 				{/each}
 				{#if showActions}
@@ -36,7 +36,7 @@
 			</tr>
 		</thead>
 		<tbody class="pf-v6-c-table__tbody">
-			{#each { length: rows } as _, row}
+			{#each { length: rows } as _, row (row)}
 				{@const w = widths[row % widths.length]}
 				<tr class="pf-v6-c-table__tr">
 					{#if showPin}
@@ -47,7 +47,7 @@
 							></div>
 						</td>
 					{/if}
-					{#each headers as _, col}
+					{#each headers as _, col (col)}
 						<td class="pf-v6-c-table__td">
 							<div
 								class="pf-v6-c-skeleton pf-m-text-sm"

@@ -172,7 +172,7 @@
 							<span class="pf-v6-c-form-control">
 								<select id="cluster" bind:value={checkForm.babylon_cluster}>
 									<option value="">(auto)</option>
-									{#each clusters as c}
+									{#each clusters as c (c)}
 										<option value={c}>{c}</option>
 									{/each}
 								</select>

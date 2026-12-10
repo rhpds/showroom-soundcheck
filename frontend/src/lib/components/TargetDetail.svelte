@@ -247,7 +247,7 @@
 					{#if contentPages.length > 0}
 						<h4 class="td__section-title">Content</h4>
 						<ul class="td__list" role="list">
-							{#each contentPages as cp}
+							{#each contentPages as cp, i (i)}
 								<li class="td__list-item" role="listitem">
 									<div class="td__list-row">
 										<span
@@ -304,7 +304,7 @@
 					{#if tabs.length > 0}
 						<h4 class="td__section-title">Endpoints / Tabs</h4>
 						<ul class="td__list" role="list">
-							{#each tabs as tab}
+							{#each tabs as tab, i (i)}
 								<li
 									class="td__list-item"
 									class:td__list-item--muted={tab.initial_state === 'deferred' ||

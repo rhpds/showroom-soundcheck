@@ -232,7 +232,7 @@
 			</tr>
 		</thead>
 		<tbody class="pf-v6-c-table__tbody">
-			{#each data.items as group}
+			{#each data.items as group (group.group_id)}
 				<tr
 					class="pf-v6-c-table__tr pf-m-clickable"
 					onclick={(e) => rowNavigate(e, `/group/${group.group_id}`)}
@@ -307,7 +307,7 @@
 			<div class="pagination-controls">
 				<span class="pf-v6-c-form-control per-page-select">
 					<select aria-label="Items per page" onchange={handlePerPageChange}>
-						{#each [10, 20, 50, 100] as size}
+						{#each [10, 20, 50, 100] as size (size)}
 							<option value={size} selected={perPage === size}>{size} per page</option>
 						{/each}
 					</select>

@@ -260,7 +260,7 @@
 			</tr>
 		</thead>
 		<tbody class="pf-v6-c-table__tbody">
-			{#each data.items as session}
+			{#each data.items as session (session.session_id)}
 				{@const runtimeMs = sessionRuntimeMs(session.created_at, session.completed_at)}
 				<tr
 					class="pf-v6-c-table__tr pf-m-clickable"
@@ -382,7 +382,7 @@
 			<div class="pagination-controls">
 				<span class="pf-v6-c-form-control per-page-select">
 					<select aria-label="Items per page" onchange={handlePerPageChange}>
-						{#each [10, 20, 50, 100] as size}
+						{#each [10, 20, 50, 100] as size (size)}
 							<option value={size} selected={perPage === size}>{size} per page</option>
 						{/each}
 					</select>
