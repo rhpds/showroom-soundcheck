@@ -21,6 +21,14 @@ export interface ListStatusOptions {
 	open: (ids: string[]) => EventSource;
 	/** Whether a row in this status can still change. */
 	isActive: (status: Status) => boolean;
+	/**
+	 * Called once when a watched row first reports a status that is no longer
+	 * active, i.e. it just finished. The stream carries only `status`, so a
+	 * caller that wants other fields of the finished row (sessions: the
+	 * `completed_at` needed for a runtime) uses this to do one REST re-fetch.
+	 * Not fired again for a row already terminal before the stream opened.
+	 */
+	onSettled?: (id: string, status: Status) => void;
 }
 
 type Row = { id: string; status: Status };
@@ -47,7 +55,7 @@ type Phase = 'idle' | 'open' | 'retrying' | 'done' | 'gaveUp';
  * Recovery on error follows AGENTS.md's backoff -> refetch -> reopen: the
  * "refetch" is the snapshot every new connection starts with.
  */
-export function createListStatusManager({ open, isActive }: ListStatusOptions) {
+export function createListStatusManager({ open, isActive, onSettled }: ListStatusOptions) {
 	let overrides = $state.raw<Record<string, Status>>({});
 
 	// Last status the list fetch reported per visible row. Also what decides
@@ -100,6 +108,12 @@ export function createListStatusManager({ open, isActive }: ListStatusOptions) {
 			try {
 				const { statuses } = JSON.parse(event.data) as { statuses: Record<string, Status> };
 				retryCount = 0; // a delivered event means the connection works
+				if (onSettled) {
+					for (const [id, next] of Object.entries(statuses ?? {})) {
+						const prev = overrides[id] ?? baseline.get(id);
+						if (prev && isActive(prev) && !isActive(next)) onSettled(id, next);
+					}
+				}
 				overrides = { ...overrides, ...statuses };
 			} catch (e) {
 				console.error('Failed to parse list-status SSE message', e);
