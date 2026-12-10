@@ -304,6 +304,38 @@ class TestSnapshotsDuringTheRun:
         assert events[-1][2] - 1000.0 < WINDOW
 
 
+class TestSessionFieldContract:
+    """`checkStatuses.svelte.ts` (the workshops page) opens this stream only to
+    read `update.session.status`. It works with delta mode because `session` is
+    populated on every full snapshot and absent on every partial event, so a
+    status change always arrives on an event that carries it."""
+
+    async def test_every_snapshot_carries_the_session_and_no_partial_does(self, clock: Clock) -> None:
+        db = FakeDb({1: "queued", 2: "queued"}, session_status="queued", then="running")
+        # Idle polls between messages keep them in separate coalescing windows.
+        script = [
+            {"type": "session_running"},
+            None,
+            None,
+            update(1),
+            None,
+            None,
+            {"type": "target_started", "target_id": 2},
+        ]
+        events = await collect(make(clock, db, script)[0])
+        assert any(p["partial"] for _, p, _ in events), "script must exercise a partial event"
+        assert any(not p["partial"] for _, p, _ in events[1:]), "script must exercise a resync"
+        for _, payload, _ in events:
+            assert (payload["session"] is not None) == (not payload["partial"])
+
+    async def test_the_status_change_event_carries_the_new_status(self, clock: Clock) -> None:
+        db = FakeDb({1: "healthy"}, session_status="running", then="completed")
+        events = await collect(make(clock, db, [{"type": "session_complete"}])[0])
+        name, payload, _ = events[-1]
+        assert name == "session_complete"
+        assert payload["session"]["status"] == "completed"
+
+
 class TestLifetime:
     async def test_ends_after_the_idle_limit_and_cleans_up(self, clock: Clock) -> None:
         db = FakeDb({1: "running"})
