@@ -76,3 +76,6 @@ jobs:
 
       - name: Svelte check
         run: npm run check
+
+      - name: Node server tests
+        run: npm run test:server
