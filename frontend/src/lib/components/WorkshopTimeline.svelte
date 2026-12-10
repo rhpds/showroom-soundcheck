@@ -409,7 +409,7 @@
 				aria-label="Workshop timeline chart showing {timelineItems.length} workshops"
 			>
 				<!-- Time axis ticks -->
-				{#each ticks as tick}
+				{#each ticks as tick (tick.ms)}
 					<line
 						x1={LABEL_WIDTH + tick.x}
 						y1={PADDING_TOP}

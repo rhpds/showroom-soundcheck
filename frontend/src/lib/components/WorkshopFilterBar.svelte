@@ -363,7 +363,7 @@
 		<div class="filter-group">
 			<span class="filter-label">Status</span>
 			<div class="filter-chips" role="group" aria-label="Status filter">
-				{#each ALL_WORKSHOP_STATUSES as status}
+				{#each ALL_WORKSHOP_STATUSES as status (status)}
 					<button
 						class="filter-chip"
 						class:active={selectedStatuses.includes(status)}
@@ -409,7 +409,7 @@
 			<div class="filter-group">
 				<span class="filter-label">Environment</span>
 				<div class="filter-chips" role="group" aria-label="Environment filter">
-					{#each ENVIRONMENT_VALUES as env}
+					{#each ENVIRONMENT_VALUES as env (env)}
 						<button
 							class="filter-chip"
 							class:active={selectedEnvironments.includes(env)}
@@ -524,7 +524,7 @@
 				<div class="filter-group">
 					<span class="filter-label">Cluster</span>
 					<div class="filter-chips" role="group" aria-label="Cluster filter">
-						{#each clusters as cluster}
+						{#each clusters as cluster (cluster)}
 							<button
 								class="filter-chip"
 								class:active={selectedClusters.includes(cluster)}
