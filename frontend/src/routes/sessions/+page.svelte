@@ -22,10 +22,10 @@
 	let loading = $state(false);
 	let error = $state('');
 
-	let page = $state(pageData.initialPage);
-	let perPage = $state(pageData.initialPerPage);
-	let search = $state(pageData.initialSearch);
-	let searchInput = $state(pageData.initialSearch);
+	let page = $state(untrack(() => pageData.initialPage));
+	let perPage = $state(untrack(() => pageData.initialPerPage));
+	let search = $state(untrack(() => pageData.initialSearch));
+	let searchInput = $state(untrack(() => pageData.initialSearch));
 
 	$effect(() => {
 		void pageData.sessions;

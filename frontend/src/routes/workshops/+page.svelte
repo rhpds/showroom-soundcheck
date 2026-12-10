@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { listWorkshops } from '$lib/api';
@@ -39,10 +39,12 @@
 		fetched_at: ''
 	};
 
-	let refreshedData = $state.raw<WorkshopListResponse | null>(pageData.initialWorkshops);
+	let refreshedData = $state.raw<WorkshopListResponse | null>(
+		untrack(() => pageData.initialWorkshops)
+	);
 	let data = $derived(refreshedData ?? emptyWorkshops);
 	let clusters = $derived(pageData.clusters);
-	let initialLoading = $state(!pageData.initialWorkshops);
+	let initialLoading = $state(untrack(() => !pageData.initialWorkshops));
 	let refreshing = $state(false);
 	let error = $state('');
 	let workshopAbort: AbortController | null = null;
@@ -60,23 +62,27 @@
 		expandedMultiWorkshops = next;
 	}
 
-	let selectedClusters = $state<string[]>(pageData.filters.selectedClusters);
-	let whiteGlove = $state(pageData.filters.whiteGlove);
-	let multiAssetOnly = $state(pageData.filters.multiAssetOnly ?? false);
-	let provisionType = $state<ProvisionTypeFilter>(pageData.filters.provisionType);
-	let selectedEnvironments = $state<EnvironmentType[]>(pageData.filters.selectedEnvironments ?? []);
-	let selectedStatuses = $state<WorkshopStatus[]>(pageData.filters.selectedStatuses);
-	let hasFailures = $state(pageData.filters.hasFailures);
-	let timeWindow = $state<TimeWindowFilter>(pageData.filters.timeWindow);
-	let minSize = $state(pageData.filters.minSize);
-	let maxSize = $state(pageData.filters.maxSize);
-	let search = $state(pageData.filters.search ?? '');
+	let selectedClusters = $state<string[]>(untrack(() => pageData.filters.selectedClusters));
+	let whiteGlove = $state(untrack(() => pageData.filters.whiteGlove));
+	let multiAssetOnly = $state(untrack(() => pageData.filters.multiAssetOnly ?? false));
+	let provisionType = $state<ProvisionTypeFilter>(untrack(() => pageData.filters.provisionType));
+	let selectedEnvironments = $state<EnvironmentType[]>(
+		untrack(() => pageData.filters.selectedEnvironments ?? [])
+	);
+	let selectedStatuses = $state<WorkshopStatus[]>(untrack(() => pageData.filters.selectedStatuses));
+	let hasFailures = $state(untrack(() => pageData.filters.hasFailures));
+	let timeWindow = $state<TimeWindowFilter>(untrack(() => pageData.filters.timeWindow));
+	let minSize = $state(untrack(() => pageData.filters.minSize));
+	let maxSize = $state(untrack(() => pageData.filters.maxSize));
+	let search = $state(untrack(() => pageData.filters.search ?? ''));
 
 	// `$state()` only captures its initial value. SvelteKit reuses this same
 	// component instance across same-route navigations (e.g. clicking the
 	// "Workshops" nav link while already on /workshops with active filters),
 	// which reruns `load()` and produces a fresh `pageData.filters` without
-	// otherwise updating these locals. Re-sync them whenever `pageData`
+	// otherwise updating these locals. The `untrack` wrappers above state that
+	// these are intentional one-time reads of the initial props (not missing
+	// dependencies); the effect below re-syncs them whenever `pageData`
 	// actually changes so the filter bar never shows stale selections.
 	$effect(() => {
 		const f = pageData.filters;
