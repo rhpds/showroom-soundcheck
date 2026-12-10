@@ -260,7 +260,6 @@
 		</thead>
 		<tbody class="pf-v6-c-table__tbody">
 			{#each data.items as session}
-				{@const effectiveStatus = statusManager.overrides[session.session_id] ?? session.status}
 				{@const runtimeMs = sessionRuntimeMs(session.created_at, session.completed_at)}
 				<tr
 					class="pf-v6-c-table__tr pf-m-clickable"
@@ -350,10 +349,6 @@
 							>
 								{formatDuration(runtimeMs)}
 							</span>
-						{:else if isSessionInProgress(effectiveStatus)}
-							<span class="runtime-pending">Running…</span>
-						{:else}
-							<span class="runtime-pending">—</span>
 						{/if}
 					</td>
 					<td class="pf-v6-c-table__td col-actions" data-label="Actions">
@@ -556,11 +551,6 @@
 	.runtime {
 		font-variant-numeric: tabular-nums;
 		cursor: help;
-	}
-
-	.runtime-pending {
-		font-size: 0.85rem;
-		opacity: 0.6;
 	}
 
 	.pagination {
