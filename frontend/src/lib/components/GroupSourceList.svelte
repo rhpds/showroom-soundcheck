@@ -81,7 +81,10 @@
 	function getSources(): GroupSource[] {
 		const metaMap = group.source_metadata || {};
 		const sources: GroupSource[] = [];
-		for (const guid of group.source_guids) {
+		// The stored lists are not deduped (POST /api/groups keeps them as sent), but
+		// each row is keyed by type+value and removal acts on type+value, so a repeat
+		// is the same source: collapse it rather than hit a duplicate-key error.
+		for (const guid of new Set(group.source_guids)) {
 			sources.push({
 				type: 'rc_guid',
 				value: guid,
@@ -89,7 +92,7 @@
 				lastStatus: getLastStatusForSource('rc_guid', guid)
 			});
 		}
-		for (const guid of group.source_workshop_guids) {
+		for (const guid of new Set(group.source_workshop_guids)) {
 			sources.push({
 				type: 'workshop_guid',
 				value: guid,
@@ -97,7 +100,7 @@
 				lastStatus: getLastStatusForSource('workshop_guid', guid)
 			});
 		}
-		for (const pool of group.source_resource_pools) {
+		for (const pool of new Set(group.source_resource_pools)) {
 			sources.push({
 				type: 'pool',
 				value: pool,
@@ -213,7 +216,7 @@
 		{#if sourcesCollapsed && sources.length > 0}
 			<span class="sources-summary">
 				<span class="sources-summary__types">
-					{#each sourcesSummary.byType as entry}
+					{#each sourcesSummary.byType as entry (entry.label)}
 						<span
 							class="source-type-badge {entry.label === 'Workshop'
 								? 'pf-m-blue'
@@ -267,7 +270,7 @@
 				{#if sourcesSummary.byStatus.length > 0}
 					<span class="sources-summary__divider">—</span>
 					<span class="sources-summary__statuses">
-						{#each sourcesSummary.byStatus as entry}
+						{#each sourcesSummary.byStatus as entry (entry.label)}
 							{#if entry.label === 'Not Found'}
 								<span class="sources-summary__not-found">
 									<svg
@@ -413,7 +416,7 @@
 				<p class="group-empty">No sources yet. Add GUIDs or pools to get started.</p>
 			{:else}
 				<ul class="source-list" role="list">
-					{#each sources as source}
+					{#each sources as source (`${source.type}:${source.value}`)}
 						<li
 							class="source-list__item"
 							class:source-list__item--not-found={!!source.meta.not_found}

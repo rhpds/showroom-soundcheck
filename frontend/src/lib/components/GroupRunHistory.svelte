@@ -49,7 +49,7 @@
 		<p class="group-empty">No checks run yet.</p>
 	{:else}
 		<div class="run-list">
-			{#each runs as run}
+			{#each runs as run (run.run_id)}
 				{@const sessions = runSessions[run.run_id] || []}
 				<div class="run-list__item" class:run-list__item--expanded={expandedRuns.has(run.run_id)}>
 					<button class="run-list__toggle" onclick={() => toggleRun(run.run_id)}>
@@ -72,7 +72,7 @@
 					</button>
 					{#if expandedRuns.has(run.run_id)}
 						<div class="run-list__sessions">
-							{#each sessions as cs}
+							{#each sessions as cs (cs.session_id)}
 								{@const sessionTargets = targetsBySession[cs.session_id] || []}
 								{@const healthy = sessionTargets.filter((t) => t.status === 'healthy').length}
 								<button class="run-list__session" onclick={() => onPreview(cs.session_id)}>
