@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
 	import { getSession, cloneSession, sessionStream } from '$lib/api';
+	import { formatDuration, formatTimestamp, sessionRuntimeMs } from '$lib/utils';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import TargetDetail from '$lib/components/TargetDetail.svelte';
@@ -363,7 +364,27 @@
 		</div>
 
 		<div class="session-header__meta">
-			<span class="session-meta-item">{new Date(data.session.created_at).toLocaleString()}</span>
+			<span class="session-meta-item">
+				Created:
+				<time datetime={data.session.created_at} title={formatTimestamp(data.session.created_at)}>
+					{new Date(data.session.created_at).toLocaleString()}
+				</time>
+			</span>
+			{#if data.session.completed_at}
+				{@const runtimeMs = sessionRuntimeMs(data.session.created_at, data.session.completed_at)}
+				<span class="session-meta-item">
+					Completed:
+					<time
+						datetime={data.session.completed_at}
+						title={formatTimestamp(data.session.completed_at)}
+					>
+						{new Date(data.session.completed_at).toLocaleString()}
+					</time>
+				</span>
+				{#if runtimeMs !== null}
+					<span class="session-meta-item">Runtime: {formatDuration(runtimeMs)}</span>
+				{/if}
+			{/if}
 		</div>
 
 		{#if data.session.group_id || data.session.resource_kind}
