@@ -39,7 +39,10 @@ export function applySessionUpdate(
 	current: SessionDetail,
 	update: SessionUpdatePayload
 ): SessionDetail {
-	const session = update.session ?? { ...current.session, status: update.status as never };
+	const session = update.session ?? {
+		...current.session,
+		status: update.status as SessionDetail['session']['status']
+	};
 	if (!update.partial) {
 		return { session, targets: update.targets, results: update.results };
 	}
