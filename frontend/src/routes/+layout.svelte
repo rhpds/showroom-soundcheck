@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { navigating } from '$app/state';
 	import Sidebar from '$lib/components/Sidebar.svelte';
 
 	let sidebarOpen = $state(false);
@@ -29,6 +30,21 @@
 		};
 	});
 
+	// The list routes block navigation on their `load` (an API round trip of a
+	// few hundred ms), during which the old page just sits there. Show a thin
+	// progress bar, but only once a navigation has run past DELAY so quick ones
+	// (cache hits, preloaded routes) don't flash it.
+	const PROGRESS_DELAY_MS = 150;
+	let showProgress = $state(false);
+	$effect(() => {
+		if (!navigating.to) {
+			showProgress = false;
+			return;
+		}
+		const timer = setTimeout(() => (showProgress = true), PROGRESS_DELAY_MS);
+		return () => clearTimeout(timer);
+	});
+
 	function toggleSidebar() {
 		sidebarOpen = !sidebarOpen;
 	}
@@ -39,6 +55,10 @@
 </script>
 
 <a class="skip-to-main" href="#main-content">Skip to main content</a>
+
+{#if showProgress}
+	<div class="nav-progress" role="progressbar" aria-label="Loading page"></div>
+{/if}
 
 <div class="pf-v6-c-page">
 	<header class="pf-v6-c-masthead">
@@ -141,6 +161,43 @@
 	@media (max-width: 767px) {
 		:global(.pf-v6-c-page__sidebar.pf-m-collapsed) {
 			display: none !important;
+		}
+	}
+
+	.nav-progress {
+		position: fixed;
+		top: 0;
+		left: 0;
+		right: 0;
+		height: 3px;
+		z-index: 1001;
+		overflow: hidden;
+		background: color-mix(
+			in srgb,
+			var(--pf-t--global--color--brand--default, #0066cc) 20%,
+			transparent
+		);
+	}
+	.nav-progress::after {
+		content: '';
+		position: absolute;
+		inset: 0;
+		width: 40%;
+		background: var(--pf-t--global--color--brand--default, #0066cc);
+		animation: nav-progress-slide 1s ease-in-out infinite;
+	}
+	@keyframes nav-progress-slide {
+		from {
+			transform: translateX(-100%);
+		}
+		to {
+			transform: translateX(250%);
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.nav-progress::after {
+			width: 100%;
+			animation: none;
 		}
 	}
 
