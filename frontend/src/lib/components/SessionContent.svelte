@@ -276,7 +276,7 @@
 				<div class="pf-v6-c-skeleton pf-m-text-sm" style="--pf-v6-c-skeleton--Width: 60px"></div>
 			</div>
 			<div class="session-header__counts" style="margin-top: 16px">
-				{#each [90, 80, 72] as w}
+				{#each [90, 80, 72] as w, i (i)}
 					<div
 						class="pf-v6-c-skeleton"
 						style="--pf-v6-c-skeleton--Width: {w}px; --pf-v6-c-skeleton--Height: 24px; border-radius: 12px"
@@ -286,11 +286,11 @@
 		</div>
 		<div class="session-targets">
 			<div class="skeleton-tabs">
-				{#each [48, 72, 56, 80] as w}
+				{#each [48, 72, 56, 80] as w, i (i)}
 					<div class="pf-v6-c-skeleton pf-m-text-sm" style="--pf-v6-c-skeleton--Width: {w}px"></div>
 				{/each}
 			</div>
-			{#each [220, 200, 190, 210, 195, 185, 205, 215] as w}
+			{#each [220, 200, 190, 210, 195, 185, 205, 215] as w, i (i)}
 				<div class="skeleton-target-row">
 					<div
 						class="pf-v6-c-skeleton"
