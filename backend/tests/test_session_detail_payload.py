@@ -115,6 +115,51 @@ class TestLoaders:
         assert "check_results.checked_at" in sql, "other columns must still load"
 
 
+class RecordingDb:
+    """Stands in for AsyncSession: returns scripted rows, keeps each statement."""
+
+    def __init__(self, *row_sets: list) -> None:
+        self.statements: list = []
+        self._row_sets = list(row_sets)
+
+    async def execute(self, stmt):
+        self.statements.append(stmt)
+        rows = self._row_sets.pop(0)
+        return SimpleNamespace(
+            scalars=lambda: SimpleNamespace(all=lambda: list(rows), first=lambda: rows[0] if rows else None)
+        )
+
+    def compiled(self, index: int):
+        return self.statements[index].compile(dialect=postgresql.dialect())
+
+
+class TestFetchTargetResults:
+    """The lazy route's only authorisation is that the target belongs to the
+    session in the URL, and that lives in this SQL, not in the route."""
+
+    async def test_target_lookup_is_scoped_to_the_session(self) -> None:
+        db = RecordingDb([make_target()], [make_result()])
+        await session_service.fetch_target_results(db, "s1", 10)
+        q = db.compiled(0)
+        assert "session_targets.session_id =" in str(q)
+        assert "session_targets.id =" in str(q)
+        assert q.params["session_id_1"] == "s1"
+        assert q.params["id_1"] == 10
+
+    async def test_a_target_outside_the_session_reads_no_results(self) -> None:
+        db = RecordingDb([])
+        assert await session_service.fetch_target_results(db, "other", 10) is None
+        assert len(db.statements) == 1, "results must not be queried for a target that failed the scope check"
+
+    async def test_results_include_detail_newest_first(self) -> None:
+        db = RecordingDb([make_target()], [make_result()])
+        await session_service.fetch_target_results(db, "s1", 10)
+        q = db.compiled(1)
+        assert "check_results.detail" in str(q)
+        assert q.params["target_id_1"] == 10
+        assert "ORDER BY check_results.checked_at DESC" in str(q)
+
+
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
     """Fake the service layer and record how the routes call it."""

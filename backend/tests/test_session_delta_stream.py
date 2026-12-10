@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy.dialects import postgresql
 
 from soundcheck.database import get_db
 from soundcheck.models import CheckResult, CheckSession, SessionTarget
@@ -413,12 +414,53 @@ class TestRoute:
         assert resp.status_code == 422
 
 
-class TestServiceQuery:
-    def test_batched_query_is_scoped_to_the_session_and_slim(self) -> None:
-        """Covered against a real database in the Phase 3 manual run; here we
-        pin that the loader exists with the slim default the stream relies on."""
-        import inspect
+class RecordingDb:
+    """Stands in for AsyncSession: returns scripted rows, keeps each statement."""
 
-        sig = inspect.signature(session_service.fetch_targets_with_results)
-        assert sig.parameters["with_detail"].default is False
-        assert list(sig.parameters)[:3] == ["db", "session_id", "target_ids"]
+    def __init__(self, *row_sets: list) -> None:
+        self.statements: list = []
+        self._row_sets = list(row_sets)
+
+    async def execute(self, stmt):
+        self.statements.append(stmt)
+        rows = self._row_sets.pop(0)
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: list(rows), first=lambda: rows[0]))
+
+    def compiled(self, index: int):
+        return self.statements[index].compile(dialect=postgresql.dialect())
+
+
+class TestServiceQuery:
+    """The batched loader is what the delta stream trusts with ids that arrive
+    over pub/sub, so its SQL is pinned here rather than left to a manual run."""
+
+    async def test_targets_are_scoped_to_the_session(self) -> None:
+        """A stray id must not pull in another session's target."""
+        db = RecordingDb([SimpleNamespace(id=1), SimpleNamespace(id=2)], [])
+        await session_service.fetch_targets_with_results(db, "s1", [1, 2, 3])
+        targets_q = db.compiled(0)
+        assert "session_targets.session_id =" in str(targets_q)
+        assert targets_q.params["session_id_1"] == "s1"
+        assert sorted(targets_q.params["id_1"]) == [1, 2, 3]
+
+    async def test_results_are_read_only_for_targets_that_passed_the_scope_check(self) -> None:
+        """Ids belonging to another session are dropped by the first query, so
+        the second must be keyed on what it returned, not on what was asked."""
+        db = RecordingDb([SimpleNamespace(id=1), SimpleNamespace(id=2)], [])
+        await session_service.fetch_targets_with_results(db, "s1", [1, 2, 3])
+        assert db.compiled(1).params["target_id_1"] == [1, 2]
+
+    async def test_results_are_slim_by_default(self) -> None:
+        db = RecordingDb([SimpleNamespace(id=1)], [])
+        await session_service.fetch_targets_with_results(db, "s1", [1])
+        assert "check_results.detail" not in str(db.compiled(1))
+
+    async def test_no_ids_means_no_queries(self) -> None:
+        db = RecordingDb()
+        assert await session_service.fetch_targets_with_results(db, "s1", []) == ([], [])
+        assert db.statements == []
+
+    async def test_no_matching_targets_skips_the_results_query(self) -> None:
+        db = RecordingDb([])
+        assert await session_service.fetch_targets_with_results(db, "s1", [9]) == ([], [])
+        assert len(db.statements) == 1
