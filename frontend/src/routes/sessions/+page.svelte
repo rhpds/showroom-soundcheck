@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { goto, replaceState } from '$app/navigation';
+	import { replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
 	import {
 		listSessions,
@@ -10,6 +10,7 @@
 		getSession
 	} from '$lib/api';
 	import { relativeTime, formatTimestamp, formatDuration, sessionRuntimeMs } from '$lib/utils';
+	import { rowNavigate } from '$lib/rowNavigation';
 	import { createListStatusManager, isSessionInProgress } from '$lib/listStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
@@ -263,9 +264,7 @@
 				{@const runtimeMs = sessionRuntimeMs(session.created_at, session.completed_at)}
 				<tr
 					class="pf-v6-c-table__tr pf-m-clickable"
-					onclick={() => {
-						goto(`/session/${session.session_id}`);
-					}}
+					onclick={(e) => rowNavigate(e, `/session/${session.session_id}`)}
 				>
 					<td class="pf-v6-c-table__td col-pin" data-label="Pin">
 						<button

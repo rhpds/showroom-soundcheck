@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onDestroy, untrack } from 'svelte';
-	import { goto, replaceState } from '$app/navigation';
+	import { replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
 	import { listGroups, deleteGroup, toggleGroupPin, groupStatusStream } from '$lib/api';
 	import { relativeTime } from '$lib/utils';
+	import { rowNavigate } from '$lib/rowNavigation';
 	import { createListStatusManager, isGroupInProgress } from '$lib/listStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
@@ -234,9 +235,7 @@
 			{#each data.items as group}
 				<tr
 					class="pf-v6-c-table__tr pf-m-clickable"
-					onclick={() => {
-						goto(`/group/${group.group_id}`);
-					}}
+					onclick={(e) => rowNavigate(e, `/group/${group.group_id}`)}
 				>
 					<td class="pf-v6-c-table__td col-pin" data-label="Pin">
 						<button
