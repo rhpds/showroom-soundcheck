@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
-	import { getSession, cloneSession, sessionStream } from '$lib/api';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { getSession, getTargetResults, cloneSession, sessionStream } from '$lib/api';
+	import { applySessionUpdate as mergeSessionUpdate } from '$lib/sessionMerge';
 	import { formatDuration, formatTimestamp, sessionRuntimeMs } from '$lib/utils';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import TargetDetail from '$lib/components/TargetDetail.svelte';
-	import type { SessionDetail, TargetPublic } from '$lib/types';
+	import type { CheckResultPublic, SessionDetail, TargetPublic } from '$lib/types';
 	import {
 		ISSUE_STATUSES,
 		IN_PROGRESS_STATUSES,
@@ -35,7 +36,24 @@
 	let currentLoadId = 0;
 	let abortController: AbortController | null = null;
 
+	const TARGET_PAGE_SIZE = 100;
+	const freshLimits = () => ({
+		all: TARGET_PAGE_SIZE,
+		issues: TARGET_PAGE_SIZE,
+		healthy: TARGET_PAGE_SIZE,
+		in_progress: TARGET_PAGE_SIZE
+	});
+	let shown = $state(freshLimits());
+
 	let selectedTargetId = $state<number | null>(null);
+	// The session payload and stream events leave out each result's `detail` (it is
+	// most of the bytes). It is fetched when a target is opened and kept here,
+	// keyed by result id so a newer result for the same target refetches. Capped:
+	// one qa-automation log can be megabytes.
+	const DETAIL_CACHE_MAX = 20;
+	let fetchedResults = $state.raw(new Map<number, CheckResultPublic>());
+	let detailError = $state<{ resultId: number; message: string } | null>(null);
+	let detailRetry = $state(0);
 	let cloneError = $state('');
 	let streamFailed = $state(false);
 
@@ -43,7 +61,10 @@
 		const _id = sessionId;
 		retryCount = 0;
 		filter = 'all';
+		shown = freshLimits();
 		selectedTargetId = null;
+		fetchedResults = new Map();
+		detailError = null;
 		cloneError = '';
 		loadError = '';
 		streamFailed = false;
@@ -79,7 +100,11 @@
 		notFound = false;
 		loadError = '';
 		try {
-			const result = await getSession(sessionId, { signal: abortController.signal });
+			const result = await getSession(
+				sessionId,
+				{ signal: abortController.signal },
+				{ includeDetail: false }
+			);
 			if (myLoadId !== currentLoadId) return;
 			data = result;
 			if (!result.session) {
@@ -110,11 +135,9 @@
 				console.error('Ignoring malformed SSE session update (missing targets/results)', update);
 				return;
 			}
-			data = {
-				session: update.session ?? { ...data.session, status: update.status },
-				targets: update.targets,
-				results: update.results
-			};
+			// A `partial` event (delta mode) holds only the changed targets and is
+			// merged in; anything else is the complete set and replaces it.
+			data = mergeSessionUpdate(data, update);
 		} catch (e) {
 			console.error('Failed to parse SSE message', e);
 		}
@@ -188,13 +211,17 @@
 		}
 	}
 
-	function filteredTargets(targets: TargetPublic[]): TargetPublic[] {
-		const sorted = [...targets].sort(
+	// Sorted once per change to the target set; switching tabs only re-filters.
+	function sortTargets(targets: TargetPublic[]): TargetPublic[] {
+		return [...targets].sort(
 			(a, b) => (STATUS_SORT_ORDER[a.status] ?? 99) - (STATUS_SORT_ORDER[b.status] ?? 99)
 		);
-		if (filter === 'all') return sorted;
-		if (filter === 'issues') return sorted.filter((t) => ISSUE_STATUSES.includes(t.status));
-		if (filter === 'healthy') return sorted.filter((t) => t.status === 'healthy');
+	}
+
+	function filterTargets(sorted: TargetPublic[], by: typeof filter): TargetPublic[] {
+		if (by === 'all') return sorted;
+		if (by === 'issues') return sorted.filter((t) => ISSUE_STATUSES.includes(t.status));
+		if (by === 'healthy') return sorted.filter((t) => t.status === 'healthy');
 		return sorted.filter((t) => IN_PROGRESS_STATUSES.includes(t.status));
 	}
 
@@ -238,7 +265,13 @@
 		return s.resource_display_name || s.name || 'Health Check Session';
 	});
 
-	let targets = $derived(data ? filteredTargets(data.targets) : []);
+	let sortedTargets = $derived(data ? sortTargets(data.targets) : []);
+	let targets = $derived(filterTargets(sortedTargets, filter));
+	// A 1,099-target session is ~20,000 DOM nodes if every row is rendered, which
+	// made a tab switch take 170-190 ms. Render a page at a time; the tab counts
+	// and the drawer still use the full set. Each tab keeps its own limit.
+	let visibleTargets = $derived(targets.slice(0, shown[filter]));
+	let hiddenCount = $derived(targets.length - visibleTargets.length);
 	let counts = $derived(
 		data ? targetCounts(data.targets) : { healthy: 0, issues: 0, inProgress: 0, total: 0 }
 	);
@@ -247,6 +280,56 @@
 			? (data.results.find((r) => r.target_id === selectedTargetId) ?? null)
 			: null
 	);
+
+	// `selectedResult` is replaced by every stream event; these primitives only
+	// change when something the detail fetch cares about does.
+	let selectedResultId = $derived(selectedResult?.id ?? null);
+	// An older backend (or a stream event from before an upgrade) may still send
+	// the detail inline; use it rather than fetching.
+	let selectedHasInlineDetail = $derived(!!selectedResult?.detail);
+
+	let drawerResult = $derived.by(() => {
+		if (!selectedResult || selectedResult.detail) return selectedResult;
+		return fetchedResults.get(selectedResult.id) ?? selectedResult;
+	});
+	let detailLoading = $derived(
+		selectedResult !== null &&
+			!selectedResult.detail &&
+			!fetchedResults.has(selectedResult.id) &&
+			detailError?.resultId !== selectedResult.id
+	);
+
+	$effect(() => {
+		const resultId = selectedResultId;
+		const targetId = selectedTargetId;
+		void detailRetry;
+		if (resultId === null || targetId === null || selectedHasInlineDetail) return;
+		if (untrack(() => fetchedResults.has(resultId))) return;
+
+		const ctrl = new AbortController();
+		detailError = null;
+		getTargetResults(sessionId, targetId, { signal: ctrl.signal })
+			.then((results) => {
+				if (ctrl.signal.aborted) return;
+				const full = results.find((r) => r.id === resultId) ?? results[0];
+				if (!full) {
+					detailError = { resultId, message: 'No check results found for this target' };
+					return;
+				}
+				const next = new Map(fetchedResults);
+				next.set(resultId, full);
+				if (next.size > DETAIL_CACHE_MAX) next.delete(next.keys().next().value as number);
+				fetchedResults = next;
+			})
+			.catch((e) => {
+				if (ctrl.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+				detailError = {
+					resultId,
+					message: e instanceof Error ? e.message : 'Failed to load check detail'
+				};
+			});
+		return () => ctrl.abort();
+	});
 </script>
 
 {#if loading}
@@ -652,7 +735,7 @@
 
 			<div role="tabpanel" aria-labelledby="filter-tab-{filter}">
 				<ul class="target-list" role="list">
-					{#each targets as target (target.id)}
+					{#each visibleTargets as target (target.id)}
 						<li class="target-list__item">
 							<button
 								class="target-list__button"
@@ -696,6 +779,23 @@
 						</li>
 					{/each}
 				</ul>
+				{#if hiddenCount > 0}
+					<div class="target-list__more">
+						<span>Showing {visibleTargets.length} of {targets.length}</span>
+						<button
+							class="pf-v6-c-button pf-m-link pf-m-inline"
+							onclick={() => (shown[filter] += TARGET_PAGE_SIZE)}
+						>
+							Show {Math.min(TARGET_PAGE_SIZE, hiddenCount)} more
+						</button>
+						<button
+							class="pf-v6-c-button pf-m-link pf-m-inline"
+							onclick={() => (shown[filter] = targets.length)}
+						>
+							Show all
+						</button>
+					</div>
+				{/if}
 			</div>
 		</div>
 	{/if}
@@ -703,7 +803,15 @@
 	{#if selectedTargetId}
 		<TargetDetail
 			target={data.targets.find((t) => t.id === selectedTargetId) ?? null}
-			result={selectedResult}
+			result={drawerResult}
+			{detailLoading}
+			detailError={detailError && detailError.resultId === selectedResultId
+				? detailError.message
+				: ''}
+			onRetryDetail={() => {
+				detailError = null;
+				detailRetry++;
+			}}
 			catalogBaseUrl={data.session.catalog_base_url}
 			onClose={() => (selectedTargetId = null)}
 		/>
@@ -711,6 +819,14 @@
 {/if}
 
 <style>
+	.target-list__more {
+		display: flex;
+		align-items: center;
+		gap: var(--pf-t--global--spacer--md, 16px);
+		padding: var(--pf-t--global--spacer--md, 16px) var(--pf-t--global--spacer--lg, 24px);
+		font-size: 0.875rem;
+	}
+
 	.skeleton-tabs {
 		display: flex;
 		gap: 24px;

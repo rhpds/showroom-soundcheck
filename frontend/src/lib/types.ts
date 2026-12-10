@@ -151,6 +151,39 @@ export interface SessionDetail {
 	results: CheckResultPublic[];
 }
 
+export type SessionReason = 'ok' | 'unhealthy' | 'unresolved' | 'not_ready' | 'timed_out';
+
+/** Mirrors backend `SessionTargetCounts`: targets tallied by status. */
+export interface SessionTargetCounts {
+	healthy: number;
+	unhealthy: number;
+	degraded: number;
+	error: number;
+	provisioning: number;
+	pending: number;
+	queued: number;
+	running: number;
+}
+
+/**
+ * Fixed-size session verdict from `GET /api/sessions/{id}/summary`. Prefer it
+ * over `SessionDetail` whenever the target and result arrays aren't needed:
+ * the detail payload grows with the number of targets (8 MB for a
+ * 1,099-target session).
+ */
+export interface SessionSummary {
+	session_id: string;
+	name: string;
+	display_label: string;
+	status: Status;
+	reason: SessionReason | null;
+	terminal: boolean;
+	counts: SessionTargetCounts;
+	total: number;
+	created_at: string;
+	completed_at: string | null;
+}
+
 export interface GroupListItem {
 	id: number;
 	group_id: string;

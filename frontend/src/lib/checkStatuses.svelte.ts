@@ -84,6 +84,11 @@ export function createCheckStatusManager(getWorkshopIds: () => string[]) {
 		const es = sessionStream(sessionId);
 		streams.set(workshopId, es);
 
+		// sessionStream() opens in delta mode. That is fine here only because of a
+		// backend contract: `session` is set on every full snapshot (which every
+		// status change is) and null on every `partial` event, so reading
+		// `session.status` ignores the per-target deltas and misses no status change.
+		// If a status ever has to ride on a partial event, change this reader too.
 		function handleMessage(event: MessageEvent) {
 			try {
 				const update = JSON.parse(event.data);

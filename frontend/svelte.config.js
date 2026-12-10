@@ -4,7 +4,10 @@ import adapter from '@sveltejs/adapter-static';
 const config = {
 	kit: {
 		adapter: adapter({
-			fallback: 'index.html'
+			fallback: 'index.html',
+			// Writes .br/.gz next to each text asset; .docker/server.js serves them
+			// by Accept-Encoding.
+			precompress: true
 		})
 	}
 };

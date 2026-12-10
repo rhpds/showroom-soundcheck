@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
@@ -15,6 +15,7 @@ from ..database import DbSession, async_session_factory
 from ..models import CheckResult, CheckSession, SessionTarget
 from ..schemas import (
     CheckRedirectResponse,
+    CheckResultPublic,
     IdentifierStr,
     PaginatedResponse,
     PinnedResponse,
@@ -23,14 +24,20 @@ from ..schemas import (
     SessionListItem,
     SessionSummary,
     SessionTargetCounts,
-    SessionUpdate,
     StatusResponse,
 )
 from ..services import session_service
+from ..services.session_service import SESSION_TERMINAL_STATUSES
 from ..utils import InputValidationError, parse_check_params
 from ..worker import queue
 from ._serializers import result_to_public, session_to_list_item, session_to_public, target_to_public
-from ._sse import sse_capacity_guard, stream_status_changes
+from ._sse import (
+    SESSION_STREAM_MAX_IDLE_SECONDS,
+    session_update_event,
+    sse_capacity_guard,
+    stream_session_deltas,
+    stream_status_changes,
+)
 
 _sse_semaphore = asyncio.Semaphore(MAX_SSE_CONNECTIONS)
 _sse_guard = sse_capacity_guard(_sse_semaphore)
@@ -223,23 +230,52 @@ async def get_session_summary(session_id: str, db: DbSession):
 
 
 @router.get("/{session_id}", response_model=SessionDetail)
-async def get_session(session_id: str, db: DbSession):
+async def get_session(
+    session_id: str,
+    db: DbSession,
+    include_detail: Annotated[
+        bool,
+        Query(
+            description=(
+                "Include each result's `detail` (tabs, content pages, qa-automation log). Defaults to true "
+                "so existing API consumers are unaffected. It is the bulk of the payload (7 MB of 8 MB for a "
+                "1,099-target session), so clients that don't need it should pass false and fetch it per "
+                "target from `/{session_id}/targets/{target_id}/results`."
+            )
+        ),
+    ] = True,
+):
     """Get full session detail with targets and results."""
-    data = await session_service.fetch_session_data(db, session_id)
+    data = await session_service.fetch_session_data(db, session_id, with_detail=include_detail)
     cs = data["session"]
     if not cs:
         raise HTTPException(status_code=404, detail="Session not found")
     return SessionDetail(
         session=session_to_public(cs),
         targets=[target_to_public(t) for t in data["targets"]],
-        results=[result_to_public(r) for r in data["results"]],
+        results=[result_to_public(r, with_detail=include_detail) for r in data["results"]],
     )
+
+
+@router.get("/{session_id}/targets/{target_id}/results", response_model=list[CheckResultPublic])
+async def get_target_results(session_id: str, target_id: int, db: DbSession):
+    """Full results, including `detail`, for one target. Newest first.
+
+    The lazy counterpart to `GET /{session_id}?include_detail=false`: the UI
+    calls it when a target is opened. 404 if the target isn't part of this
+    session.
+    """
+    results = await session_service.fetch_target_results(db, session_id, target_id)
+    if results is None:
+        raise HTTPException(status_code=404, detail="Target not found")
+    return [result_to_public(r) for r in results]
 
 
 @router.post("/{session_id}/clone", response_model=CheckRedirectResponse)
 async def clone_session(session_id: str, request: Request, response: Response, db: DbSession):
     """Clone an existing session and start new checks."""
-    data = await session_service.fetch_session_data(db, session_id)
+    # Only the session's own fields are used; skip loading every result's detail.
+    data = await session_service.fetch_session_data(db, session_id, with_detail=False)
     cs = data["session"]
     if not cs:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -284,22 +320,14 @@ async def toggle_pin(session_id: str, db: DbSession):
     return PinnedResponse(pinned=cs.pinned)
 
 
-def _sse_update(
-    session_id: str,
-    status: str,
-    targets_cache: dict[int, SessionTarget],
-    results_cache: dict[int, CheckResult],
-    session: "CheckSession | None" = None,
-) -> ServerSentEvent:
-    update = SessionUpdate(
-        session_id=session_id,
-        status=status,
-        session=session_to_public(session) if session else None,
-        targets=[target_to_public(t) for t in targets_cache.values()],
-        results=[result_to_public(r) for r in results_cache.values()],
-    )
-    event = "session_complete" if status in ("completed", "failed") else "session_update"
-    return ServerSentEvent(data=update, event=event)
+async def _load_session_slim(session_id: str) -> dict:
+    async with async_session_factory() as db:
+        return await session_service.fetch_session_data(db, session_id, with_detail=False)
+
+
+async def _load_targets_slim(session_id: str, target_ids: Sequence[int]):
+    async with async_session_factory() as db:
+        return await session_service.fetch_targets_with_results(db, session_id, target_ids)
 
 
 @router.get(
@@ -307,7 +335,20 @@ def _sse_update(
     response_class=EventSourceResponse,
     dependencies=[Depends(_sse_guard)],
 )
-async def stream_session(session_id: str, request: Request) -> AsyncIterator[ServerSentEvent]:
+async def stream_session(
+    session_id: str,
+    request: Request,
+    mode: Annotated[
+        Literal["full", "delta"],
+        Query(
+            description=(
+                "`full` (default, the legacy protocol): every event carries every target and result. "
+                "`delta`: a full snapshot first, then `partial` events holding only the changed targets, "
+                "coalesced. Opt-in so a browser tab running an older frontend keeps working across a deploy."
+            )
+        ),
+    ] = "full",
+) -> AsyncIterator[ServerSentEvent]:
     """SSE stream for live session progress updates via Redis Pub/Sub.
 
     Uses an in-memory cache so that frequent target_update events only
@@ -315,12 +356,26 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
     session.  Full refreshes are limited to initial load and session
     completion.
     """
-    MAX_WAIT_SECONDS = 600
+    if mode == "delta":
+        async with aclosing(
+            stream_session_deltas(
+                request,
+                redis=queue.redis,
+                session_id=session_id,
+                load_session=_load_session_slim,
+                load_targets=_load_targets_slim,
+            )
+        ) as events:
+            async for event in events:
+                yield event
+        return
+
+    MAX_WAIT_SECONDS = SESSION_STREAM_MAX_IDLE_SECONDS
 
     async def _full_refresh(session_id):
         """Re-fetch all session data from DB and rebuild caches."""
         async with async_session_factory() as db:
-            return await session_service.fetch_session_data(db, session_id)
+            return await session_service.fetch_session_data(db, session_id, with_detail=False)
 
     redis = queue.redis
     pubsub = redis.pubsub()
@@ -336,7 +391,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
         targets_cache: dict[int, SessionTarget] = {t.id: t for t in data["targets"]}
         results_cache: dict[int, CheckResult] = {r.id: r for r in data["results"]}
 
-        yield _sse_update(
+        yield session_update_event(
             session_id,
             session_status,
             targets_cache,
@@ -344,7 +399,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
             session=cs,
         )
 
-        if session_status in ("completed", "failed"):
+        if session_status in SESSION_TERMINAL_STATUSES:
             return
 
         elapsed = 0
@@ -365,7 +420,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                     if data["session"]:
                         targets_cache = {t.id: t for t in data["targets"]}
                         results_cache = {r.id: r for r in data["results"]}
-                        yield _sse_update(
+                        yield session_update_event(
                             session_id,
                             data["session"].status,
                             targets_cache,
@@ -381,12 +436,13 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                             target, results = await session_service.fetch_target_with_results(
                                 db,
                                 target_id,
+                                with_detail=False,
                             )
                         if target:
                             targets_cache[target.id] = target
                         for r in results:
                             results_cache[r.id] = r
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,
@@ -400,7 +456,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                         session_status = cs.status
                         targets_cache = {t.id: t for t in data["targets"]}
                         results_cache = {r.id: r for r in data["results"]}
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,
@@ -419,7 +475,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                     else:
                         for tid in target_ids:
                             targets_cache[tid].status = "queued"
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,
@@ -436,7 +492,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                         if data["session"]:
                             targets_cache = {t.id: t for t in data["targets"]}
                             results_cache = {r.id: r for r in data["results"]}
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,

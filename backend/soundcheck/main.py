@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from .config import API_KEY, CORS_ORIGINS, ENABLE_DOCS, LOG_FORMAT, warn_default_credentials
@@ -83,6 +84,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# Compress JSON responses. The level is below the default of 9: a multi-MB
+# session payload would otherwise cost a lot of CPU for little extra saving, and
+# Starlette already compresses bodies over `thread_minimum_size` in a worker
+# thread so the event loop isn't blocked. Server-sent events must never be
+# compressed (it would buffer them); Starlette excludes `text/event-stream` by
+# default, and tests/test_response_compression.py pins that, because Starlette
+# isn't pinned in pyproject.toml.
+GZIP_OPTIONS = {"minimum_size": 1024, "compresslevel": 5}
+app.add_middleware(GZipMiddleware, **GZIP_OPTIONS)
 
 
 _REQUEST_ID_RE = re.compile(r"^[a-zA-Z0-9._:/-]{1,128}$")

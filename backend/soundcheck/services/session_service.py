@@ -13,6 +13,7 @@ from datetime import timedelta
 
 from sqlalchemy import delete, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 from sqlmodel import col, select
 
 from ..models import CheckResult, CheckSession, GroupRun, SessionGroup, SessionTarget
@@ -42,6 +43,7 @@ logger = logging.getLogger(__name__)
 # group detail stream uses (routes/groups.py `_group_has_active`) -- or every
 # never-run group on screen would hold a stream open for nothing.
 SESSION_ACTIVE_STATUSES = frozenset({"pending", "queued", "running"})
+SESSION_TERMINAL_STATUSES = frozenset({"completed", "failed"})
 GROUP_ACTIVE_STATUSES = frozenset({"running"})
 
 # Mirrors routes/workshops.py _CHECK_STATUS_QUERY — latest session containing a workshop GUID.
@@ -196,8 +198,28 @@ async def fetch_group_statuses(db: AsyncSession, group_ids: Sequence[str]) -> di
     return {gid: status for gid, status in rows.all()}
 
 
-async def fetch_session_data(db: AsyncSession, sid: str) -> dict:
-    """Load session, targets, and results from DB."""
+def _results_select(*, with_detail: bool):
+    """SELECT for CheckResult rows, optionally leaving out the `detail` column.
+
+    `detail` is the per-target tabs / content pages / qa-automation log and is
+    by far the largest column (7 MB of a 8 MB payload for a 1,099-target
+    session). Deferring it keeps it out of the SELECT entirely, so Postgres
+    doesn't read or ship it, rather than just dropping it at serialisation.
+    `raiseload=True` turns an accidental access into an immediate error: under
+    an AsyncSession a lazy load would fail anyway, just more obscurely.
+    """
+    stmt = select(CheckResult)
+    if not with_detail:
+        stmt = stmt.options(defer(CheckResult.detail, raiseload=True))  # type: ignore[arg-type]
+    return stmt
+
+
+async def fetch_session_data(db: AsyncSession, sid: str, *, with_detail: bool = True) -> dict:
+    """Load session, targets, and results from DB.
+
+    With `with_detail=False` the results' `detail` column is not loaded; callers
+    must then serialise with `result_to_public(..., with_detail=False)`.
+    """
     session_q = select(CheckSession).where(CheckSession.session_id == sid)
     targets_q = select(SessionTarget).where(SessionTarget.session_id == sid)
     cs = (await db.execute(session_q)).scalars().first()
@@ -206,7 +228,7 @@ async def fetch_session_data(db: AsyncSession, sid: str) -> dict:
     results: list[CheckResult] = []
     if target_ids:
         results_q = (
-            select(CheckResult)
+            _results_select(with_detail=with_detail)
             .where(CheckResult.target_id.in_(target_ids))  # type: ignore[union-attr]
             .order_by(col(CheckResult.checked_at).desc())
         )
@@ -217,6 +239,8 @@ async def fetch_session_data(db: AsyncSession, sid: str) -> dict:
 async def fetch_target_with_results(
     db: AsyncSession,
     target_id: int,
+    *,
+    with_detail: bool = True,
 ) -> tuple[SessionTarget | None, list[CheckResult]]:
     """Load a single target and its check results (for SSE incremental updates)."""
     target = (await db.execute(select(SessionTarget).where(SessionTarget.id == target_id))).scalars().first()
@@ -225,7 +249,7 @@ async def fetch_target_with_results(
         results = list(
             (
                 await db.execute(
-                    select(CheckResult)
+                    _results_select(with_detail=with_detail)
                     .where(CheckResult.target_id == target_id)
                     .order_by(col(CheckResult.checked_at).desc())
                 )
@@ -234,6 +258,77 @@ async def fetch_target_with_results(
             .all()
         )
     return target, results
+
+
+async def fetch_targets_with_results(
+    db: AsyncSession,
+    session_id: str,
+    target_ids: Sequence[int],
+    *,
+    with_detail: bool = False,
+) -> tuple[list[SessionTarget], list[CheckResult]]:
+    """Load several targets of one session and all their results in two queries.
+
+    The batched form of `fetch_target_with_results`, for the SSE delta stream,
+    which coalesces a burst of `target_update` events into one read. Scoped to
+    `session_id` so a stray id can't pull in another session's rows.
+    """
+    if not target_ids:
+        return [], []
+    targets = list(
+        (
+            await db.execute(
+                select(SessionTarget).where(
+                    SessionTarget.session_id == session_id,
+                    col(SessionTarget.id).in_(list(target_ids)),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    found = [t.id for t in targets]
+    results: list[CheckResult] = []
+    if found:
+        results = list(
+            (
+                await db.execute(
+                    _results_select(with_detail=with_detail)
+                    .where(col(CheckResult.target_id).in_(found))
+                    .order_by(col(CheckResult.checked_at).desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return targets, results
+
+
+async def fetch_target_results(db: AsyncSession, session_id: str, target_id: int) -> list[CheckResult] | None:
+    """Full results (including `detail`) for one target of one session, newest first.
+
+    The lazy counterpart to the slim session payload: the UI asks for this only
+    when the user opens a target. Returns None if the target doesn't exist *or*
+    belongs to a different session, so a target id can't be used to read another
+    session's results through this session's URL.
+    """
+    target = (
+        (
+            await db.execute(
+                select(SessionTarget).where(SessionTarget.id == target_id, SessionTarget.session_id == session_id)
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if not target:
+        return None
+    rows = await db.execute(
+        _results_select(with_detail=True)
+        .where(CheckResult.target_id == target_id)
+        .order_by(col(CheckResult.checked_at).desc())
+    )
+    return list(rows.scalars().all())
 
 
 async def load_sessions_paginated(

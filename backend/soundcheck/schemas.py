@@ -283,10 +283,18 @@ class CheckRedirectResponse(BaseModel):
 
 
 class SessionUpdate(BaseModel):
-    """SSE event payload for session progress streaming."""
+    """SSE event payload for session progress streaming.
+
+    `partial=False` (the default, and all the legacy stream ever sends) means
+    `targets` and `results` are the complete set: the client replaces its copy.
+    `partial=True` (only on `?mode=delta` streams) means they are just the
+    targets that changed, with all of those targets' results: the client
+    upserts them by id and keeps everything else.
+    """
 
     session_id: str
     status: str
+    partial: bool = False
     session: SessionPublic | None = None
     targets: list[TargetPublic]
     results: list[CheckResultPublic]

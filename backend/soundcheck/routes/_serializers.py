@@ -97,7 +97,12 @@ def target_to_public(t: SessionTarget) -> TargetPublic:
     )
 
 
-def result_to_public(r: CheckResult) -> CheckResultPublic:
+def result_to_public(r: CheckResult, *, with_detail: bool = True) -> CheckResultPublic:
+    """Serialise a result. With `with_detail=False`, `r.detail` is never read.
+
+    That matters beyond payload size: the slim loaders defer the column with
+    `raiseload`, so touching `r.detail` on such a row raises.
+    """
     return CheckResultPublic(
         id=r.id,
         target_id=r.target_id,
@@ -106,7 +111,7 @@ def result_to_public(r: CheckResult) -> CheckResultPublic:
         status_code=r.status_code,
         response_time_ms=r.response_time_ms,
         error_message=sanitize_error(r.error_message),
-        detail=r.detail,
+        detail=r.detail if with_detail else None,
         checked_at=r.checked_at,
     )
 

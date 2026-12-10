@@ -100,6 +100,8 @@ Group management actions: rename, add/remove sources, sync metadata from Babylon
 
 Sessions support clone (re-run with same inputs), pin/unpin, and delete. Live results stream via SSE, and the sessions and groups list pages live-update each row's status over a single multiplexed SSE connection (`GET /api/{sessions,groups}/stream/status?ids=…`). A target may report **degraded** status when deferred tabs fail but all active tabs pass.
 
+A result's `detail` (tabs, content pages, qa-automation log) is by far the largest part of a session. `GET /api/sessions/{id}` includes it by default, so existing API consumers are unaffected; pass `?include_detail=false` to omit it. The UI does, and loads a target's detail only when it is opened, from `GET /api/sessions/{id}/targets/{target_id}/results`. The live stream (`/api/sessions/{id}/stream`) never carries `detail`. By default it sends the whole session on every event; the UI opens it with `?mode=delta`, which sends one snapshot and then only the targets that changed (`"partial": true`), coalescing bursts to at most four events a second. Measured on a 200-target run: 39.7 MB over the stream in default mode versus 0.65 MB in delta mode. JSON responses over 1 KB are gzip-compressed; event streams are not.
+
 Stale sessions (stuck in `queued` or `running` for more than 10 minutes) are automatically cleaned up on startup and periodically by the sweep cron task.
 
 ### Workshops Dashboard
@@ -212,7 +214,7 @@ backend/soundcheck/
 │   ├── health.py                # /api/ping, /api/health, /api/config/clusters
 │   ├── check.py                 # Deep-link /api/check redirect
 │   ├── _serializers.py          # Model → schema serialization helpers
-│   └── _sse.py                  # Shared SSE helpers: connection-limit guard (`MAX_SSE_CONNECTIONS`) + multiplexed status-stream generator
+│   └── _sse.py                  # Shared SSE helpers: connection-limit guard (`MAX_SSE_CONNECTIONS`), multiplexed status-stream generator, per-session delta-stream generator
 ├── services/
 │   ├── check_service.py        # Two-tier health check logic
 │   ├── babylon_service.py      # GUID/workshop/pool → URL resolution
@@ -240,6 +242,7 @@ frontend/src/                   # SvelteKit SPA + PatternFly 6
     ├── utils.ts                # Relative time formatting + workshop filter helpers
     ├── checkStatuses.svelte.ts # Runes-based per-workshop check status tracking (SSE)
     ├── listStatuses.svelte.ts  # Runes-based live row status for the sessions/groups lists (one multiplexed SSE connection)
+    ├── sessionMerge.ts         # Pure functions that apply a session stream event (snapshot or `partial` delta) to the loaded session
     ├── actions/                # Svelte use: actions (portal, focusTrap)
     └── components/             # Shared UI components
 ```

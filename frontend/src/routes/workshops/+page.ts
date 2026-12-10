@@ -16,6 +16,22 @@ import {
 	type EnvironmentType
 } from '$lib/utils';
 
+type ClustersResponse = Awaited<ReturnType<typeof getClusters>>;
+
+// The cluster list and its defaults are static server config (an in-memory
+// lookup on the backend), so fetch them once per page load of the app rather
+// than on every visit to /workshops. A failure is not cached: the next visit
+// retries.
+let clustersPromise: Promise<ClustersResponse> | null = null;
+
+function loadClusters(): Promise<ClustersResponse> {
+	clustersPromise ??= getClusters().catch(() => {
+		clustersPromise = null;
+		return { clusters: [], default_clusters: [] };
+	});
+	return clustersPromise;
+}
+
 function parseSizeParam(raw: string | null, fallback: number): number {
 	if (raw === null) return fallback;
 	const parsed = Number(raw);
@@ -71,19 +87,8 @@ export const load: PageLoad = async ({ url }) => {
 		? (rawTime as TimeWindowFilter)
 		: '24h';
 
-	// Cluster filter needs default_clusters before workshopParams can be built
-	// (unlike environment/status, whose defaults are static), so fetch clusters
-	// first rather than in the Promise.all below. This is an in-memory lookup
-	// on the backend, not a K8s round-trip, so the added latency is negligible.
-	const clustersResp = await getClusters().catch(() => ({
-		clusters: [] as string[],
-		default_clusters: [] as string[]
-	}));
-	const selectedClusters =
-		rawClusters.length > 0 ? rawClusters : hasAnyParams ? [] : clustersResp.default_clusters;
-
 	const timeRange = getTimeRange(timeWindow);
-	const workshopParams = {
+	const paramsFor = (selectedClusters: string[]) => ({
 		cluster: selectedClusters.length > 0 ? selectedClusters : undefined,
 		status: selectedStatuses.length > 0 ? selectedStatuses : undefined,
 		white_glove: whiteGlove ? ('true' as const) : undefined,
@@ -93,11 +98,30 @@ export const load: PageLoad = async ({ url }) => {
 		search: search || undefined,
 		limit: 500,
 		...timeRange
-	};
+	});
+	const fetchWorkshops = (selectedClusters: string[]) =>
+		listWorkshops(paramsFor(selectedClusters)).catch((): WorkshopListResponse | null => null);
 
-	const workshopsResult = await listWorkshops(workshopParams).catch(
-		(): WorkshopListResponse | null => null
-	);
+	// The cluster filter is the only default that comes from the server
+	// (environment and status defaults are static). It is needed to build the
+	// request only when the URL has no params at all (an explicit `cluster`
+	// implies params). In every other case the workshops request doesn't depend
+	// on the cluster list, so the two run concurrently instead of costing two
+	// sequential round trips.
+	let clustersResp: ClustersResponse;
+	let selectedClusters: string[];
+	let workshopsResult: WorkshopListResponse | null;
+	if (hasAnyParams) {
+		selectedClusters = rawClusters;
+		[clustersResp, workshopsResult] = await Promise.all([
+			loadClusters(),
+			fetchWorkshops(selectedClusters)
+		]);
+	} else {
+		clustersResp = await loadClusters();
+		selectedClusters = clustersResp.default_clusters;
+		workshopsResult = await fetchWorkshops(selectedClusters);
+	}
 
 	return {
 		clusters: clustersResp.clusters,
