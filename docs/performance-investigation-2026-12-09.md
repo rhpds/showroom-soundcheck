@@ -16,7 +16,7 @@ Measured on a local stack (Postgres 16, Redis, real backend, real `server.js`, h
 
 Not done or not verified: the OAuth-proxy hop, a real 1,000+ target run, main-thread cost during a live large run, the workshops refresh pausing in a hidden tab (headless Chrome can't toggle `document.hidden`), and `qa_healthcheck` truncation (product decision).
 
-- Environment tested: dev, `https://showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com`
+- Environment tested: dev (`https://<dev-host>`)
 - Repo state when investigated: `main` @ `7338cba` ("live-update sessions and groups list status via SSE (#60)"), deploy manifests at `v1.9.0`
 - Repo state at review: `main` @ `d494617` (#61 to #64 merged since), plus uncommitted edits to `frontend/src/lib/utils.ts` and `frontend/src/routes/workshops/+page.svelte`
 - Method: read the frontend, backend and deploy code, then drove a logged-in Chrome over the DevTools Protocol (CDP) and measured network and render behaviour. Scripts are in the [appendix](#appendix-measurement-scripts).
@@ -370,7 +370,7 @@ Start Chrome (then log in manually):
 google-chrome --user-data-dir=/tmp/soundcheck-chrome-profile \
   --remote-debugging-port=9222 --remote-allow-origins=* \
   --no-first-run --no-default-browser-check \
-  "https://showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com/sessions"
+  "https://<dev-host>/sessions"
 ```
 
 ### `cdp.mjs` (shared helper)
@@ -410,7 +410,7 @@ await c.send('Network.enable'); await c.send('Page.enable');
 await c.send('Network.setCacheDisabled', { cacheDisabled: false });
 const mode = process.argv[2] || 'warm';
 if (mode === 'cold') await c.send('Network.clearBrowserCache');
-await c.send('Page.navigate', { url: 'https://showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com/sessions' });
+await c.send('Page.navigate', { url: 'https://<dev-host>/sessions' });
 await new Promise(r => setTimeout(r, 8000));
 const rows = [...reqs.values()].filter(r => r.status).sort((a,b)=>a.t0-b.t0);
 let total = 0;
@@ -434,7 +434,7 @@ c.on(m => {
   if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') { const r = reqs.get(p.requestId); if (r) { r.tEnd = p.timestamp; r.done = true; } }
 });
 await c.send('Network.enable'); await c.send('Page.enable'); await c.send('Runtime.enable');
-await c.send('Page.navigate', { url: 'https://showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com/sessions' });
+await c.send('Page.navigate', { url: 'https://<dev-host>/sessions' });
 await new Promise(r => setTimeout(r, 6000));
 await c.evalJs(`window.__lt=[]; new PerformanceObserver(l=>l.getEntries().forEach(e=>window.__lt.push(Math.round(e.duration)))).observe({entryTypes:['longtask']}); 0`);
 const waitFor = (sel) => c.evalJs(`new Promise(res=>{const t0=performance.now();const iv=setInterval(()=>{if(${sel}){clearInterval(iv);res(Math.round(performance.now()-t0))}else if(performance.now()-t0>20000){clearInterval(iv);res(-1)}},20)})`);
@@ -465,7 +465,7 @@ Replace the session id with the largest one at the time. Find it by fetching `/a
 import { connect } from './cdp.mjs';
 const c = await connect();
 await c.send('Runtime.enable'); await c.send('Page.enable'); await c.send('Network.enable');
-const base='https://showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com';
+const base='https://<dev-host>';
 await c.send('Page.navigate', { url: base+'/sessions' });
 await new Promise(r => setTimeout(r, 5000));
 const info = await c.evalJs(`(async()=>{const t=performance.now(); const r=await fetch('/api/sessions/0d35acb1-dade-42ba-8731-b6a5680cc541'); const txt=await r.text(); const j=JSON.parse(txt); return JSON.stringify({kb:Math.round(txt.length/1024), fetchMs:Math.round(performance.now()-t), targets:j.targets.length, results:j.results.length, status:j.session.status})})()`);
@@ -509,7 +509,7 @@ const backend = createServer((req, res) => {
   res.on('close', () => { open--; clearInterval(iv); });
 }).listen(18000);
 process.env.BACKEND_URL = 'http://localhost:18000'; process.env.PORT = '15173';
-await import('/home/andrjone/src/github.com/rhpds/showroom-soundcheck/frontend/.docker/server.js');
+await import('/path/to/showroom-soundcheck/frontend/.docker/server.js');
 await new Promise(r => setTimeout(r, 500));
 const reqs = [];
 for (let i = 0; i < 10; i++) {
