@@ -100,6 +100,8 @@ Group management actions: rename, add/remove sources, sync metadata from Babylon
 
 Sessions support clone (re-run with same inputs), pin/unpin, and delete. Live results stream via SSE, and the sessions and groups list pages live-update each row's status over a single multiplexed SSE connection (`GET /api/{sessions,groups}/stream/status?ids=…`). A target may report **degraded** status when deferred tabs fail but all active tabs pass.
 
+A result's `detail` (tabs, content pages, qa-automation log) is by far the largest part of a session. `GET /api/sessions/{id}` includes it by default, so existing API consumers are unaffected; pass `?include_detail=false` to omit it. The UI does, and loads a target's detail only when it is opened, from `GET /api/sessions/{id}/targets/{target_id}/results`. The live stream (`/api/sessions/{id}/stream`) never carries `detail`. JSON responses over 1 KB are gzip-compressed; event streams are not.
+
 Stale sessions (stuck in `queued` or `running` for more than 10 minutes) are automatically cleaned up on startup and periodically by the sweep cron task.
 
 ### Workshops Dashboard
