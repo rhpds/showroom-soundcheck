@@ -36,6 +36,15 @@
 	let currentLoadId = 0;
 	let abortController: AbortController | null = null;
 
+	const TARGET_PAGE_SIZE = 100;
+	const freshLimits = () => ({
+		all: TARGET_PAGE_SIZE,
+		issues: TARGET_PAGE_SIZE,
+		healthy: TARGET_PAGE_SIZE,
+		in_progress: TARGET_PAGE_SIZE
+	});
+	let shown = $state(freshLimits());
+
 	let selectedTargetId = $state<number | null>(null);
 	// The session payload and stream events leave out each result's `detail` (it is
 	// most of the bytes). It is fetched when a target is opened and kept here,
@@ -52,6 +61,7 @@
 		const _id = sessionId;
 		retryCount = 0;
 		filter = 'all';
+		shown = freshLimits();
 		selectedTargetId = null;
 		fetchedResults = new Map();
 		detailError = null;
@@ -201,13 +211,17 @@
 		}
 	}
 
-	function filteredTargets(targets: TargetPublic[]): TargetPublic[] {
-		const sorted = [...targets].sort(
+	// Sorted once per change to the target set; switching tabs only re-filters.
+	function sortTargets(targets: TargetPublic[]): TargetPublic[] {
+		return [...targets].sort(
 			(a, b) => (STATUS_SORT_ORDER[a.status] ?? 99) - (STATUS_SORT_ORDER[b.status] ?? 99)
 		);
-		if (filter === 'all') return sorted;
-		if (filter === 'issues') return sorted.filter((t) => ISSUE_STATUSES.includes(t.status));
-		if (filter === 'healthy') return sorted.filter((t) => t.status === 'healthy');
+	}
+
+	function filterTargets(sorted: TargetPublic[], by: typeof filter): TargetPublic[] {
+		if (by === 'all') return sorted;
+		if (by === 'issues') return sorted.filter((t) => ISSUE_STATUSES.includes(t.status));
+		if (by === 'healthy') return sorted.filter((t) => t.status === 'healthy');
 		return sorted.filter((t) => IN_PROGRESS_STATUSES.includes(t.status));
 	}
 
@@ -251,7 +265,13 @@
 		return s.resource_display_name || s.name || 'Health Check Session';
 	});
 
-	let targets = $derived(data ? filteredTargets(data.targets) : []);
+	let sortedTargets = $derived(data ? sortTargets(data.targets) : []);
+	let targets = $derived(filterTargets(sortedTargets, filter));
+	// A 1,099-target session is ~20,000 DOM nodes if every row is rendered, which
+	// made a tab switch take 170-190 ms. Render a page at a time; the tab counts
+	// and the drawer still use the full set. Each tab keeps its own limit.
+	let visibleTargets = $derived(targets.slice(0, shown[filter]));
+	let hiddenCount = $derived(targets.length - visibleTargets.length);
 	let counts = $derived(
 		data ? targetCounts(data.targets) : { healthy: 0, issues: 0, inProgress: 0, total: 0 }
 	);
@@ -715,7 +735,7 @@
 
 			<div role="tabpanel" aria-labelledby="filter-tab-{filter}">
 				<ul class="target-list" role="list">
-					{#each targets as target (target.id)}
+					{#each visibleTargets as target (target.id)}
 						<li class="target-list__item">
 							<button
 								class="target-list__button"
@@ -759,6 +779,23 @@
 						</li>
 					{/each}
 				</ul>
+				{#if hiddenCount > 0}
+					<div class="target-list__more">
+						<span>Showing {visibleTargets.length} of {targets.length}</span>
+						<button
+							class="pf-v6-c-button pf-m-link pf-m-inline"
+							onclick={() => (shown[filter] += TARGET_PAGE_SIZE)}
+						>
+							Show {Math.min(TARGET_PAGE_SIZE, hiddenCount)} more
+						</button>
+						<button
+							class="pf-v6-c-button pf-m-link pf-m-inline"
+							onclick={() => (shown[filter] = targets.length)}
+						>
+							Show all
+						</button>
+					</div>
+				{/if}
 			</div>
 		</div>
 	{/if}
@@ -782,6 +819,14 @@
 {/if}
 
 <style>
+	.target-list__more {
+		display: flex;
+		align-items: center;
+		gap: var(--pf-t--global--spacer--md, 16px);
+		padding: var(--pf-t--global--spacer--md, 16px) var(--pf-t--global--spacer--lg, 24px);
+		font-size: 0.875rem;
+	}
+
 	.skeleton-tabs {
 		display: flex;
 		gap: 24px;
