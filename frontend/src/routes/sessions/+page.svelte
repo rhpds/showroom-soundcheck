@@ -7,7 +7,7 @@
 		deleteSession,
 		toggleSessionPin,
 		sessionStatusStream,
-		getSession
+		getSessionSummary
 	} from '$lib/api';
 	import { relativeTime, formatTimestamp, formatDuration, sessionRuntimeMs } from '$lib/utils';
 	import { rowNavigate } from '$lib/rowNavigation';
@@ -37,7 +37,9 @@
 	// in-flight rows, so the list doesn't need a manual reload to move off
 	// "Running". `onSettled` fills in the runtime for a row that finishes while
 	// this page is open: the status stream carries only `status`, so the
-	// `completed_at` the runtime needs arrives via one-shot REST re-fetch.
+	// `completed_at` the runtime needs arrives via one-shot REST re-fetch of the
+	// fixed-size `/summary`, not the full session (whose payload grows with the
+	// number of targets, up to several MB).
 	const statusManager = createListStatusManager({
 		open: sessionStatusStream,
 		isActive: isSessionInProgress,
@@ -46,14 +48,14 @@
 
 	async function handleSettled(id: string) {
 		try {
-			const detail = await getSession(id);
+			const summary = await getSessionSummary(id);
 			// No-op if the row is no longer on screen (paged/search away, deleted):
 			// the map only patches a matching row, and the next load replaces
 			// localData anyway.
 			localData = {
 				...data,
 				items: data.items.map((s) =>
-					s.session_id === id ? { ...s, completed_at: detail.session.completed_at } : s
+					s.session_id === id ? { ...s, completed_at: summary.completed_at } : s
 				)
 			};
 		} catch {

@@ -1,5 +1,6 @@
 import type {
 	SessionDetail,
+	SessionSummary,
 	SessionListItem,
 	GroupDetail,
 	GroupListItem,
@@ -46,6 +47,17 @@ export async function listSessions(
 
 export async function getSession(sessionId: string, init?: RequestInit): Promise<SessionDetail> {
 	return fetchJson(`${BASE}/sessions/${sessionId}`, init);
+}
+
+/**
+ * Fixed-size verdict for a session (status, completed_at, target counts).
+ * Use this instead of `getSession` when the targets and results aren't needed.
+ */
+export async function getSessionSummary(
+	sessionId: string,
+	init?: RequestInit
+): Promise<SessionSummary> {
+	return fetchJson(`${BASE}/sessions/${sessionId}/summary`, init);
 }
 
 export async function createSession(body: {
