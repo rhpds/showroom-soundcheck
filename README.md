@@ -100,7 +100,7 @@ Group management actions: rename, add/remove sources, sync metadata from Babylon
 
 Sessions support clone (re-run with same inputs), pin/unpin, and delete. Live results stream via SSE, and the sessions and groups list pages live-update each row's status over a single multiplexed SSE connection (`GET /api/{sessions,groups}/stream/status?ids=…`). A target may report **degraded** status when deferred tabs fail but all active tabs pass.
 
-Stale sessions (stuck in `running` for >30 minutes) are automatically cleaned up on startup and periodically by the sweep cron task.
+Stale sessions (stuck in `queued` or `running` for more than 10 minutes) are automatically cleaned up on startup and periodically by the sweep cron task.
 
 ### Workshops Dashboard
 

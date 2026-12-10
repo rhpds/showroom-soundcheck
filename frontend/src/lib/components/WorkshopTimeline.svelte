@@ -12,7 +12,7 @@
 		workshopStatusLabel,
 		workshopStatusBorder
 	} from '$lib/utils';
-	import { checkStatusLabel } from '$lib/checkStatuses.svelte';
+	import { checkStatusColor, checkStatusLabel } from '$lib/checkStatuses.svelte';
 	import TimelineTooltip from './TimelineTooltip.svelte';
 
 	let {
@@ -666,11 +666,7 @@
 												href="/session/{cs.session_id}"
 												target="_blank"
 												rel="noopener noreferrer"
-												class="tl-check-dot tl-check-dot--{cs.status === 'completed'
-													? 'green'
-													: cs.status === 'failed'
-														? 'red'
-														: 'blue'}"
+												class="tl-check-dot tl-check-dot--{checkStatusColor(cs.status)}"
 												title="Last check: {checkStatusLabel(cs.status)}"
 												aria-label="Last check: {checkStatusLabel(cs.status)}"
 											></a>
@@ -915,11 +911,7 @@
 												href="/session/{cs.session_id}"
 												target="_blank"
 												rel="noopener noreferrer"
-												class="tl-check-dot tl-check-dot--{cs.status === 'completed'
-													? 'green'
-													: cs.status === 'failed'
-														? 'red'
-														: 'blue'}"
+												class="tl-check-dot tl-check-dot--{checkStatusColor(cs.status)}"
 												title="Last check: {checkStatusLabel(cs.status)}"
 												aria-label="Last check: {checkStatusLabel(cs.status)}"
 											></a>
@@ -1337,6 +1329,9 @@
 	}
 	.tl-check-dot--blue {
 		background: var(--sc-blue-border);
+	}
+	.tl-check-dot--gold {
+		background: var(--sc-gold-border);
 	}
 
 	.tl-run-btn {

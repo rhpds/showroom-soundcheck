@@ -24,7 +24,7 @@ from soundcheck.routes import _sse, groups, sessions
 from soundcheck.routes._sse import STATUS_COMPLETE_EVENT, STATUS_UPDATE_EVENT, stream_status_changes
 from soundcheck.services.session_service import GROUP_ACTIVE_STATUSES, SESSION_ACTIVE_STATUSES
 
-REFRESH_ON = frozenset({"session_running", "session_complete"})
+REFRESH_ON = frozenset({"session_queued", "session_running", "session_complete"})
 
 
 class Clock:
@@ -241,11 +241,21 @@ class TestUpdates:
         assert events[1] == (STATUS_UPDATE_EVENT, {"a": "running"})
         assert all(name == STATUS_UPDATE_EVENT for name, _ in events)
 
+    async def test_pending_to_queued_refetches_and_updates(self, clock: Clock) -> None:
+        """A session claimed by the orchestrator goes pending -> queued before
+        any check starts; the list page must show that transition too."""
+        table = StatusTable({"a": "pending"})
+        script = [msg("a", "session_queued", {"a": "queued"})]
+        gen, _ = make_stream(clock, table, ["a"], script, max_wait_seconds=5)
+        events = await collect(gen)
+        assert events[1] == (STATUS_UPDATE_EVENT, {"a": "queued"})
+        assert table.calls == [["a"], ["a"]]
+
     async def test_per_target_noise_never_queries(self, clock: Clock) -> None:
         """A 500-target session publishes 500 target_update messages; none of
         them can change the session's own status, so none may cost a read."""
         table = StatusTable({"a": "running"})
-        script = [msg("a", "target_update")] * 50 + [msg("a", "targets_running")] * 5
+        script = [msg("a", "target_update")] * 50 + [msg("a", "targets_queued")] * 5
         gen, _ = make_stream(clock, table, ["a"], script, max_wait_seconds=60)
         await collect(gen)
         assert table.calls == [["a"]]
@@ -392,6 +402,14 @@ def parse_sse(body: str) -> list[tuple[str, dict]]:
 
 
 class TestRoutes:
+    async def test_status_event_allowlist_is_pinned(self) -> None:
+        """Only events that change a session's own status may trigger a refetch.
+        Adding per-target events (target_started, targets_queued, target_update)
+        here would turn every target update into a DB read on the multiplexed
+        list stream, so pin the exact set."""
+        assert frozenset({"session_queued", "session_running", "session_complete"}) == sessions._SESSION_STATUS_EVENTS
+        assert "target_started" not in sessions._SESSION_STATUS_EVENTS
+
     @pytest.mark.parametrize("base", ["/api/sessions", "/api/groups"])
     @pytest.mark.parametrize(
         "query",

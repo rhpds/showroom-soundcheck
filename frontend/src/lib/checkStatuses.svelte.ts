@@ -6,8 +6,10 @@ export function checkStatusColor(status: CheckSessionStatus): string {
 		case 'completed':
 			return 'green';
 		case 'running':
-		case 'pending':
 			return 'blue';
+		case 'queued':
+		case 'pending':
+			return 'gold';
 		case 'failed':
 			return 'red';
 	}
@@ -19,6 +21,8 @@ export function checkStatusLabel(status: CheckSessionStatus): string {
 			return 'Passed';
 		case 'running':
 			return 'Running';
+		case 'queued':
+			return 'Queued';
 		case 'pending':
 			return 'Pending';
 		case 'failed':
@@ -32,8 +36,8 @@ export function createCheckStatusManager(getWorkshopIds: () => string[]) {
 	let statuses = $state.raw<WorkshopCheckStatusMap>({});
 	let running = $state.raw(new Set<string>());
 
-	// One EventSource per workshop with an in-flight (pending/running) check,
-	// keyed by workshop id, so progress is pushed via SSE (matching the
+	// One EventSource per workshop with an in-flight (pending/queued/running)
+	// check, keyed by workshop id, so progress is pushed via SSE (matching the
 	// backend's SAQ -> Redis Pub/Sub -> SSE design) instead of polled via
 	// REST on a timer.
 	const streams = new Map<string, EventSource>();
@@ -149,7 +153,7 @@ export function createCheckStatusManager(getWorkshopIds: () => string[]) {
 		// already streaming.
 		for (const id of ids) {
 			const entry = statuses[id];
-			if (entry && (entry.status === 'pending' || entry.status === 'running') && !streams.has(id)) {
+			if (entry && ['pending', 'queued', 'running'].includes(entry.status) && !streams.has(id)) {
 				watchSession(id, entry.session_id, entry.created_at);
 			}
 		}

@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import timedelta
 
-from sqlalchemy import delete, func, text
+from sqlalchemy import delete, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlmodel import col, select
 
@@ -35,12 +35,13 @@ from .babylon_service import (
 logger = logging.getLogger(__name__)
 
 # Statuses that mean "more status changes are still coming" for the list-page
-# status streams. A session is `pending` only briefly (queued, not yet picked
-# up), so it counts. A *group* sits in `pending` indefinitely if it was
-# created but never run, so only `running` counts -- the same rule the group
-# detail stream uses (routes/groups.py `_group_has_active`) -- or every
+# status streams. A session is `pending` only briefly (created, not yet
+# claimed), `queued` while its check jobs wait for workers, and `running` while
+# checks execute, so all three count. A *group* sits in `pending` indefinitely
+# if it was created but never run, so only `running` counts -- the same rule the
+# group detail stream uses (routes/groups.py `_group_has_active`) -- or every
 # never-run group on screen would hold a stream open for nothing.
-SESSION_ACTIVE_STATUSES = frozenset({"pending", "running"})
+SESSION_ACTIVE_STATUSES = frozenset({"pending", "queued", "running"})
 GROUP_ACTIVE_STATUSES = frozenset({"running"})
 
 # Mirrors routes/workshops.py _CHECK_STATUS_QUERY — latest session containing a workshop GUID.
@@ -768,7 +769,7 @@ async def _try_finalize_session(
             select(CheckSession).where(CheckSession.session_id == session_id).with_for_update()
         )
         cs = cs_result.scalars().first()
-        if not cs or cs.status != "running":
+        if not cs or cs.status not in ("queued", "running"):
             return (
                 False,
                 None,
@@ -793,20 +794,55 @@ async def _try_finalize_session(
         return True, final_status, cs.group_run_id, cs.group_id
 
 
-async def mark_session_running(
+async def mark_session_queued(
     session_factory: async_sessionmaker,
     sid: str,
 ) -> bool:
-    """Mark session as running if it's still pending. Returns True on success."""
+    """Mark session as queued if it's still pending. Returns True on success."""
     async with session_factory() as db:
         result = await db.execute(select(CheckSession).where(CheckSession.session_id == sid).with_for_update())
         cs = result.scalars().first()
         if not cs or cs.status != "pending":
             return False
-        cs.status = "running"
+        cs.status = "queued"
         db.add(cs)
         await db.commit()
     return True
+
+
+async def mark_session_started(session_factory: async_sessionmaker, sid: str) -> bool:
+    """queued -> running, once. True only for the caller that made the flip.
+
+    Up to CHECK_CONCURRENCY check_target jobs start at once; only the first
+    should publish session_running. Postgres re-evaluates the WHERE clause
+    after waiting on a concurrent writer, so the loser matches 0 rows.
+    """
+    async with session_factory() as db:
+        result = await db.execute(
+            update(CheckSession)
+            .where(col(CheckSession.session_id) == sid, col(CheckSession.status) == "queued")
+            .values(status="running")
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        return result.rowcount == 1  # type: ignore[attr-defined]
+
+
+async def mark_target_started(session_factory: async_sessionmaker, target_id: int) -> bool:
+    """queued -> running on a single target, once. True only for the flip.
+
+    Guarding on `queued` means a late or duplicate job cannot resurrect a
+    target the sweeper already marked `error`, and a re-run is harmless.
+    """
+    async with session_factory() as db:
+        result = await db.execute(
+            update(SessionTarget)
+            .where(col(SessionTarget.id) == target_id, col(SessionTarget.status) == "queued")
+            .values(status="running", check_started_at=utc_now())
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+        return result.rowcount == 1  # type: ignore[attr-defined]
 
 
 async def _mark_session_failed(
@@ -996,7 +1032,7 @@ async def cleanup_stale_sessions(
     session_factory: async_sessionmaker,
     max_age_minutes: int = 10,
 ) -> int:
-    """Mark sessions stuck in 'running' for longer than max_age_minutes as failed.
+    """Mark sessions stuck in 'queued' or 'running' for longer than max_age_minutes as failed.
 
     Called at startup and periodically via SAQ cron to recover from unclean
     shutdowns where workers were killed before finalizing session status.
@@ -1006,7 +1042,7 @@ async def cleanup_stale_sessions(
     async with session_factory() as db:
         result = await db.execute(
             select(CheckSession)
-            .where(CheckSession.status == "running")
+            .where(col(CheckSession.status).in_(("queued", "running")))
             .where(CheckSession.created_at < cutoff)
             .with_for_update(skip_locked=True)
         )
@@ -1021,14 +1057,14 @@ async def cleanup_stale_sessions(
             db.add(cs)
         if stale:
             await db.commit()
-            logger.warning("Cleaned up %d stale running session(s)", len(stale))
+            logger.warning("Cleaned up %d stale queued/running session(s)", len(stale))
 
         stale_sids = [cs.session_id for cs in stale]
         if stale_sids:
             target_result = await db.execute(
                 select(SessionTarget)
                 .where(SessionTarget.session_id.in_(stale_sids))  # type: ignore[union-attr]
-                .where(SessionTarget.status == "running")
+                .where(col(SessionTarget.status).in_(("queued", "running")))
             )
             stuck_targets = list(target_result.scalars().all())
             for t in stuck_targets:
@@ -1038,7 +1074,7 @@ async def cleanup_stale_sessions(
                 db.add(t)
             if stuck_targets:
                 await db.commit()
-                logger.warning("Marked %d orphaned running target(s) as timed out", len(stuck_targets))
+                logger.warning("Marked %d orphaned queued/running target(s) as timed out", len(stuck_targets))
 
     group_run_ids = {(cs.group_run_id, cs.group_id) for cs in stale if cs.group_run_id and cs.group_id}
     for run_id, group_id in group_run_ids:

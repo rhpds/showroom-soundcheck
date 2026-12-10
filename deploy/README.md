@@ -396,8 +396,14 @@ targets are tallied in SQL rather than returned. Measured on a 5-URL session:
 ```json
 {"session_id":"...","status":"completed","reason":"ok","terminal":true,
  "counts":{"healthy":5,"unhealthy":0,"degraded":0,"error":0,
-           "provisioning":0,"pending":0,"running":0},"total":5, ...}
+           "provisioning":0,"pending":0,"queued":0,"running":0},"total":5, ...}
 ```
+
+While a session is still running its `status` moves through `pending`,
+`queued` and `running` before it is terminal -- `pending` is "created, not yet
+claimed", `queued` is "claimed and its checks are waiting for workers", and
+`running` is "checks are executing". Loop on `terminal`, not on a list of
+statuses, so a new non-terminal state never stalls the poll.
 
 Fetch the full session once *after* the loop, only on failure, for the
 per-target error detail.

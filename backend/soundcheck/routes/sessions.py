@@ -131,10 +131,11 @@ async def _fetch_session_statuses(session_ids: Sequence[str]) -> dict[str, str]:
         return await session_service.fetch_session_statuses(db, session_ids)
 
 
-# Pub/sub event types (tasks/orchestration.py) after which a session's own
-# `status` has just changed: pending -> running, and running -> completed/failed.
-# Per-target events (target_update, targets_running) never change it.
-_SESSION_STATUS_EVENTS = frozenset({"session_running", "session_complete"})
+# Pub/sub event types (tasks/orchestration.py, tasks/checks.py) after which a
+# session's own `status` has just changed: pending -> queued -> running, and
+# -> completed/failed. Per-target events (target_started, targets_queued,
+# target_update) never change it.
+_SESSION_STATUS_EVENTS = frozenset({"session_queued", "session_running", "session_complete"})
 
 
 # Not `/status-stream`: that is a single segment under /sessions, so it would be
@@ -392,7 +393,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                         results_cache,
                     )
 
-                elif event_type == "session_running":
+                elif event_type in ("session_queued", "session_running"):
                     data = await _full_refresh(session_id)
                     if data["session"]:
                         cs = data["session"]
@@ -407,7 +408,7 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                         session=cs,
                     )
 
-                elif event_type == "targets_running":
+                elif event_type == "targets_queued":
                     target_ids = event_data.get("target_ids", [])
                     has_unknown = any(tid not in targets_cache for tid in target_ids)
                     if has_unknown:
@@ -417,7 +418,24 @@ async def stream_session(session_id: str, request: Request) -> AsyncIterator[Ser
                             results_cache = {r.id: r for r in data["results"]}
                     else:
                         for tid in target_ids:
-                            targets_cache[tid].status = "running"
+                            targets_cache[tid].status = "queued"
+                    yield _sse_update(
+                        session_id,
+                        session_status,
+                        targets_cache,
+                        results_cache,
+                    )
+
+                elif event_type == "target_started":
+                    target_id = event_data.get("target_id")
+                    if target_id in targets_cache:
+                        # Known target: flip it in memory, no DB read.
+                        targets_cache[target_id].status = "running"
+                    else:
+                        data = await _full_refresh(session_id)
+                        if data["session"]:
+                            targets_cache = {t.id: t for t in data["targets"]}
+                            results_cache = {r.id: r for r in data["results"]}
                     yield _sse_update(
                         session_id,
                         session_status,

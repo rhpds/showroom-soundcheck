@@ -2,11 +2,11 @@ import type { Status } from '$lib/types';
 
 const MAX_RETRIES = 5;
 
-// A CheckSession's own status is only ever pending/running/completed/failed
-// ('provisioning' etc. are target-level), and pending is brief -- queued, not
-// yet picked up -- so both count as in flight.
+// A CheckSession's own status is only ever pending/queued/running/completed/failed
+// ('provisioning' etc. are target-level), and pending/queued are brief -- not yet
+// claimed, or waiting for a worker -- so all three non-terminal states count.
 export function isSessionInProgress(status: Status): boolean {
-	return status === 'pending' || status === 'running';
+	return status === 'pending' || status === 'queued' || status === 'running';
 }
 
 // A SessionGroup is `pending` from creation until its first run, possibly

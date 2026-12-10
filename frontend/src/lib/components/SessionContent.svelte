@@ -83,7 +83,11 @@
 			data = result;
 			if (!result.session) {
 				notFound = true;
-			} else if (result.session.status === 'pending' || result.session.status === 'running') {
+			} else if (
+				result.session.status === 'pending' ||
+				result.session.status === 'queued' ||
+				result.session.status === 'running'
+			) {
 				startStreaming();
 			}
 		} catch (e) {
@@ -504,12 +508,22 @@
 		</div>
 	</div>
 
-	{#if data.session.status === 'running' || data.session.status === 'pending'}
+	{#if data.session.status === 'running' || data.session.status === 'queued' || data.session.status === 'pending'}
 		{@const checked = data.targets.filter((t) => TERMINAL_STATUSES.includes(t.status)).length}
+		{@const queued = data.targets.filter((t) => t.status === 'queued').length}
+		{@const running = data.targets.filter((t) => t.status === 'running').length}
+		{@const breakdown = [
+			queued > 0 ? `${queued} queued` : '',
+			running > 0 ? `${running} running` : ''
+		]
+			.filter(Boolean)
+			.join(', ')}
 		{@const percent = counts.total ? Math.round((checked / counts.total) * 100) : 0}
 		<div class="session-progress">
 			<Spinner label="Checking targets" size="sm" />
-			<span class="session-progress__text">Checking {checked} of {counts.total} targets...</span>
+			<span class="session-progress__text">
+				Checking {checked} of {counts.total} targets...{breakdown ? ` (${breakdown})` : ''}
+			</span>
 			<div class="session-progress__bar">
 				<div
 					class="session-progress__bar-track"

@@ -16,7 +16,7 @@ from ..services.session_service import (
     _try_finalize_session,
     cleanup_stale_sessions,
     create_session,
-    mark_session_running,
+    mark_session_queued,
     resolve_session_targets,
     sync_source_metadata,
 )
@@ -34,7 +34,7 @@ async def run_session_checks(ctx: TaskContext, *, session_id: str, request_id: s
     checks_queue = ctx["checks_queue"]
     _rid = request_id or session_id
 
-    if not await mark_session_running(session_factory, session_id):
+    if not await mark_session_queued(session_factory, session_id):
         return
 
     try:
@@ -43,8 +43,8 @@ async def run_session_checks(ctx: TaskContext, *, session_id: str, request_id: s
             cs = (await db.execute(select(CheckSession).where(CheckSession.session_id == session_id))).scalars().first()
         group_id = cs.group_id if cs else None
 
-        await publish_session_event(redis, session_id, "session_running", {})
-        await publish_group_event(redis, group_id, "session_running")
+        await publish_session_event(redis, session_id, "session_queued", {})
+        await publish_group_event(redis, group_id, "session_queued")
         await _enqueue_target_checks(session_factory, redis, checks_queue, session_id, request_id=_rid)
     except Exception as e:
         logger.exception("Error in session orchestration: %s", e, extra={"request_id": _rid})
@@ -105,8 +105,8 @@ async def sync_metadata(ctx: TaskContext, *, group_id: str) -> None:
 
 
 async def sweep_stale_sessions(ctx: TaskContext) -> None:
-    """Periodically mark sessions stuck in 'running' as failed and finalize
-    orphaned group runs. Runs every 5 minutes on the orchestration worker."""
+    """Periodically mark sessions stuck in 'queued' or 'running' as failed and
+    finalize orphaned group runs. Runs every 5 minutes on the orchestration worker."""
     count = await cleanup_stale_sessions(ctx["session_factory"], max_age_minutes=10)
     if count:
         logger.info("Sweep: cleaned up %d stale session(s)", count)
@@ -229,7 +229,7 @@ async def _create_single_source_session(
 
 
 async def _enqueue_target_checks(session_factory, redis, checks_queue, sid: str, *, request_id: str = "") -> None:
-    """Mark checkable targets as running and enqueue individual check jobs.
+    """Mark checkable targets as queued and enqueue individual check jobs.
 
     If no checkable targets exist, finalizes the session immediately.
     """
@@ -260,21 +260,19 @@ async def _enqueue_target_checks(session_factory, redis, checks_queue, sid: str,
                 await _on_session_finalized(session_factory, redis, sid, final_status, group_run_id, group_id)
         return
 
-    now = utc_now()
     async with session_factory() as db:
         for target in targets:
             t_result = await db.execute(select(SessionTarget).where(SessionTarget.id == target.id))
             t = t_result.scalars().first()
             if t:
-                t.status = "running"
-                t.check_started_at = now
+                t.status = "queued"
                 db.add(t)
         await db.commit()
 
     group_id = cs.group_id if cs else None
 
-    await publish_session_event(redis, sid, "targets_running", {"target_ids": [t.id for t in targets]})
-    await publish_group_event(redis, group_id, "targets_running")
+    await publish_session_event(redis, sid, "targets_queued", {"target_ids": [t.id for t in targets]})
+    await publish_group_event(redis, group_id, "targets_queued")
 
     for t in targets:
         await checks_queue.enqueue(
