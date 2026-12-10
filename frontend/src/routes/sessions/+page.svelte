@@ -2,8 +2,14 @@
 	import { onDestroy, untrack } from 'svelte';
 	import { goto, replaceState } from '$app/navigation';
 	import { page as pageState } from '$app/state';
-	import { listSessions, deleteSession, toggleSessionPin, sessionStatusStream } from '$lib/api';
-	import { relativeTime } from '$lib/utils';
+	import {
+		listSessions,
+		deleteSession,
+		toggleSessionPin,
+		sessionStatusStream,
+		getSession
+	} from '$lib/api';
+	import { relativeTime, formatTimestamp, formatDuration, sessionRuntimeMs } from '$lib/utils';
 	import { createListStatusManager, isSessionInProgress } from '$lib/listStatuses.svelte';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import TableSkeleton from '$lib/components/TableSkeleton.svelte';
@@ -16,10 +22,10 @@
 	let loading = $state(false);
 	let error = $state('');
 
-	let page = $state(pageData.initialPage);
-	let perPage = $state(pageData.initialPerPage);
-	let search = $state(pageData.initialSearch);
-	let searchInput = $state(pageData.initialSearch);
+	let page = $state(untrack(() => pageData.initialPage));
+	let perPage = $state(untrack(() => pageData.initialPerPage));
+	let search = $state(untrack(() => pageData.initialSearch));
+	let searchInput = $state(untrack(() => pageData.initialSearch));
 
 	$effect(() => {
 		void pageData.sessions;
@@ -28,11 +34,31 @@
 
 	// Live-updates row status over one multiplexed SSE connection for all
 	// in-flight rows, so the list doesn't need a manual reload to move off
-	// "Running".
+	// "Running". `onSettled` fills in the runtime for a row that finishes while
+	// this page is open: the status stream carries only `status`, so the
+	// `completed_at` the runtime needs arrives via one-shot REST re-fetch.
 	const statusManager = createListStatusManager({
 		open: sessionStatusStream,
-		isActive: isSessionInProgress
+		isActive: isSessionInProgress,
+		onSettled: handleSettled
 	});
+
+	async function handleSettled(id: string) {
+		try {
+			const detail = await getSession(id);
+			// No-op if the row is no longer on screen (paged/search away, deleted):
+			// the map only patches a matching row, and the next load replaces
+			// localData anyway.
+			localData = {
+				...data,
+				items: data.items.map((s) =>
+					s.session_id === id ? { ...s, completed_at: detail.session.completed_at } : s
+				)
+			};
+		} catch {
+			// Leave the runtime blank until the next list load; no retry timer.
+		}
+	}
 
 	$effect(() => {
 		const rows = data.items.map((s) => ({ id: s.session_id, status: s.status }));
@@ -177,7 +203,7 @@
 </div>
 
 {#if loading}
-	<TableSkeleton headers={['Name', 'Status', 'Source', 'Created']} />
+	<TableSkeleton headers={['Name', 'Status', 'Source', 'Created', 'Runtime']} />
 {:else if error}
 	<div class="pf-v6-c-alert pf-m-danger pf-m-inline" role="alert">
 		<div class="pf-v6-c-alert__icon">
@@ -228,11 +254,13 @@
 				<th class="pf-v6-c-table__th">Status</th>
 				<th class="pf-v6-c-table__th">Source</th>
 				<th class="pf-v6-c-table__th">Created</th>
+				<th class="pf-v6-c-table__th">Runtime</th>
 				<th class="pf-v6-c-table__th col-actions" aria-label="Actions"></th>
 			</tr>
 		</thead>
 		<tbody class="pf-v6-c-table__tbody">
 			{#each data.items as session}
+				{@const runtimeMs = sessionRuntimeMs(session.created_at, session.completed_at)}
 				<tr
 					class="pf-v6-c-table__tr pf-m-clickable"
 					onclick={() => {
@@ -303,7 +331,25 @@
 						<span class="source-label">{session.display_label}</span>
 					</td>
 					<td class="pf-v6-c-table__td" data-label="Created">
-						{relativeTime(session.created_at)}
+						<time
+							datetime={session.created_at}
+							title={formatTimestamp(session.created_at)}
+							class="timestamp"
+						>
+							{relativeTime(session.created_at)}
+						</time>
+					</td>
+					<td class="pf-v6-c-table__td" data-label="Runtime">
+						{#if runtimeMs !== null}
+							<span
+								class="runtime"
+								title={session.completed_at
+									? `Completed ${formatTimestamp(session.completed_at)}`
+									: ''}
+							>
+								{formatDuration(runtimeMs)}
+							</span>
+						{/if}
 					</td>
 					<td class="pf-v6-c-table__td col-actions" data-label="Actions">
 						<button
@@ -494,6 +540,17 @@
 		white-space: nowrap;
 		max-width: 250px;
 		display: inline-block;
+	}
+
+	/* Discoverable hover affordance for the full-timestamp tooltip. */
+	.timestamp {
+		cursor: help;
+		border-bottom: 1px dotted var(--pf-t--global--border--color--default, #c7c7c7);
+	}
+
+	.runtime {
+		font-variant-numeric: tabular-nums;
+		cursor: help;
 	}
 
 	.pagination {

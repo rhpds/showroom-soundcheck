@@ -23,6 +23,47 @@ export function relativeTime(dateStr: string): string {
 	return `${days}d ago`;
 }
 
+/**
+ * Full local timestamp with seconds and timezone, for tooltips and detail rows
+ * where `relativeTime` is too coarse. `timeStyle: 'long'` is what adds the
+ * zone; `dateStyle`/`timeStyle` cannot be combined with component options
+ * (MDN `Intl.DateTimeFormat`), so don't add `hour`/`month` alongside them.
+ * Returns '' for an unparseable value so callers can render it unconditionally.
+ */
+export function formatTimestamp(dateStr: string): string {
+	const d = new Date(dateStr);
+	if (isNaN(d.getTime())) return '';
+	return d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'long' });
+}
+
+/** Compact elapsed time: `850ms`, `42s`, `3m 12s`, `1h 05m`. */
+export function formatDuration(ms: number): string {
+	if (!Number.isFinite(ms)) return '';
+	const total = Math.max(0, Math.round(ms));
+	if (total < 1000) return `${total}ms`;
+	const totalSecs = Math.floor(total / 1000);
+	if (totalSecs < 60) return `${totalSecs}s`;
+	const mins = Math.floor(totalSecs / 60);
+	const secs = totalSecs % 60;
+	if (mins < 60) return `${mins}m ${String(secs).padStart(2, '0')}s`;
+	const hours = Math.floor(mins / 60);
+	return `${hours}h ${String(mins % 60).padStart(2, '0')}m`;
+}
+
+/**
+ * Wall-clock runtime of one session run: created -> completed, so it includes
+ * any time spent `pending`/`queued` (sessions have no `started_at`; a re-run is
+ * a fresh session, so `created_at` is when this run was kicked off).
+ * `null` while the session has not completed, or if either timestamp is junk.
+ */
+export function sessionRuntimeMs(createdAt: string, completedAt: string | null): number | null {
+	if (!completedAt) return null;
+	const start = new Date(createdAt).getTime();
+	const end = new Date(completedAt).getTime();
+	if (isNaN(start) || isNaN(end)) return null;
+	return Math.max(0, end - start);
+}
+
 export function getTimeRange(timeWindow: TimeWindowFilter): {
 	from_time?: string;
 	to_time?: string;
