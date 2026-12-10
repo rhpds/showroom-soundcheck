@@ -1,6 +1,6 @@
 import type { PageLoad } from './$types';
-import { getClusters, listWorkshops } from '$lib/api';
-import type { WorkshopListResponse, WorkshopStatus } from '$lib/types';
+import { getClusters } from '$lib/api';
+import type { WorkshopStatus } from '$lib/types';
 import {
 	VALID_PROVISION_TYPES,
 	VALID_TIME_WINDOWS,
@@ -10,7 +10,6 @@ import {
 	WORKSHOP_SIZE_STEPS,
 	WORKSHOP_SIZE_MIN,
 	WORKSHOP_SIZE_MAX,
-	getTimeRange,
 	type ProvisionTypeFilter,
 	type TimeWindowFilter,
 	type EnvironmentType
@@ -87,45 +86,20 @@ export const load: PageLoad = async ({ url }) => {
 		? (rawTime as TimeWindowFilter)
 		: '24h';
 
-	const timeRange = getTimeRange(timeWindow);
-	const paramsFor = (selectedClusters: string[]) => ({
-		cluster: selectedClusters.length > 0 ? selectedClusters : undefined,
-		status: selectedStatuses.length > 0 ? selectedStatuses : undefined,
-		white_glove: whiteGlove ? ('true' as const) : undefined,
-		provision_type:
-			provisionType !== 'all' ? (provisionType as 'self_service' | 'demo_team') : undefined,
-		has_failures: hasFailures || undefined,
-		search: search || undefined,
-		limit: 500,
-		...timeRange
-	});
-	const fetchWorkshops = (selectedClusters: string[]) =>
-		listWorkshops(paramsFor(selectedClusters)).catch((): WorkshopListResponse | null => null);
-
 	// The cluster filter is the only default that comes from the server
-	// (environment and status defaults are static). It is needed to build the
-	// request only when the URL has no params at all (an explicit `cluster`
-	// implies params). In every other case the workshops request doesn't depend
-	// on the cluster list, so the two run concurrently instead of costing two
-	// sequential round trips.
-	let clustersResp: ClustersResponse;
-	let selectedClusters: string[];
-	let workshopsResult: WorkshopListResponse | null;
-	if (hasAnyParams) {
-		selectedClusters = rawClusters;
-		[clustersResp, workshopsResult] = await Promise.all([
-			loadClusters(),
-			fetchWorkshops(selectedClusters)
-		]);
-	} else {
-		clustersResp = await loadClusters();
-		selectedClusters = clustersResp.default_clusters;
-		workshopsResult = await fetchWorkshops(selectedClusters);
-	}
+	// (environment and status defaults are static), so it is needed to resolve
+	// the filters when the URL has no params at all.
+	//
+	// `load()` deliberately does NOT fetch the workshop list. Filters are
+	// applied by the component (`loadData`), which is the one place that owns
+	// fetching, aborting superseded requests and the refresh timer. Fetching
+	// here as well would double-request on every filter change, since each
+	// filter change navigates (and so re-runs `load`) to keep the URL in sync.
+	const clustersResp = await loadClusters();
+	const selectedClusters = hasAnyParams ? rawClusters : clustersResp.default_clusters;
 
 	return {
 		clusters: clustersResp.clusters,
-		initialWorkshops: workshopsResult,
 		filters: {
 			selectedClusters,
 			whiteGlove,

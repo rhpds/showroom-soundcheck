@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { listWorkshops } from '$lib/api';
 	import type { WorkshopDashboardItem, WorkshopListResponse, WorkshopStatus } from '$lib/types';
@@ -39,12 +39,10 @@
 		fetched_at: ''
 	};
 
-	let refreshedData = $state.raw<WorkshopListResponse | null>(
-		untrack(() => pageData.initialWorkshops)
-	);
+	let refreshedData = $state.raw<WorkshopListResponse | null>(null);
 	let data = $derived(refreshedData ?? emptyWorkshops);
 	let clusters = $derived(pageData.clusters);
-	let initialLoading = $state(untrack(() => !pageData.initialWorkshops));
+	let initialLoading = $state(true);
 	let refreshing = $state(false);
 	let error = $state('');
 	let workshopAbort: AbortController | null = null;
@@ -84,6 +82,37 @@
 	// these are intentional one-time reads of the initial props (not missing
 	// dependencies); the effect below re-syncs them whenever `pageData`
 	// actually changes so the filter bar never shows stale selections.
+	//
+	// It also refetches when the filters the *server* applies differ from the
+	// ones the current data was loaded with. That is what makes browser
+	// back/forward and sidebar clicks work: those change the URL (and so
+	// `pageData.filters`) without going through `handleFilterChange`, which is
+	// the only other caller of `loadData`. Client-only filters (environment,
+	// size, multi-asset) aren't part of the key, so they never trigger a request.
+	type ServerFilters = {
+		selectedClusters: string[];
+		selectedStatuses: string[];
+		whiteGlove: boolean;
+		provisionType: string;
+		hasFailures: boolean;
+		timeWindow: string;
+		search?: string;
+	};
+	const serverFilterKey = (f: ServerFilters) =>
+		JSON.stringify([
+			f.selectedClusters,
+			f.selectedStatuses,
+			f.whiteGlove,
+			f.provisionType,
+			f.hasFailures,
+			f.timeWindow,
+			f.search ?? ''
+		]);
+	// Key of the filters the data on screen was (last) requested with. Plain
+	// variable, not state: it only gates the effect below, which must not
+	// re-run when it changes. `null` until the first load (done in `onMount`).
+	let loadedFilterKey: string | null = null;
+
 	$effect(() => {
 		const f = pageData.filters;
 		selectedClusters = f.selectedClusters;
@@ -97,6 +126,11 @@
 		minSize = f.minSize;
 		maxSize = f.maxSize;
 		search = f.search ?? '';
+
+		const key = serverFilterKey(f);
+		if (loadedFilterKey !== null && key !== loadedFilterKey) {
+			untrack(() => loadData());
+		}
 	});
 
 	function matchesEnvironment(item: WorkshopDashboardItem): boolean {
@@ -179,6 +213,15 @@
 
 	async function loadData(opts: { showSkeleton?: boolean } = {}) {
 		lastLoadAt = Date.now();
+		loadedFilterKey = serverFilterKey({
+			selectedClusters,
+			selectedStatuses,
+			whiteGlove,
+			provisionType,
+			hasFailures,
+			timeWindow,
+			search
+		});
 		workshopAbort?.abort();
 		workshopAbort = new AbortController();
 		const signal = workshopAbort.signal;
@@ -226,7 +269,15 @@
 		if (search) params.set('search', search);
 		params.set('time', timeWindow);
 		const qs = params.toString();
-		replaceState(`${page.url.pathname}${qs ? `?${qs}` : ''}`, {});
+		// A real navigation (replacing the current entry), not shallow routing's
+		// `replaceState`: that only rewrites the address bar, while SvelteKit keeps
+		// recording the *original* URL for the history entry. Going Back to it
+		// then re-ran `load()` for the stale URL while the bar showed the filters.
+		void goto(`${page.url.pathname}${qs ? `?${qs}` : ''}`, {
+			replaceState: true,
+			noScroll: true,
+			keepFocus: true
+		});
 	}
 
 	function handleFilterChange() {
@@ -272,11 +323,7 @@
 	}
 
 	onMount(() => {
-		if (!pageData.initialWorkshops) {
-			loadData({ showSkeleton: true });
-		} else {
-			checks.load();
-		}
+		loadData({ showSkeleton: true });
 		// Each refresh is a live Kubernetes read, so don't spend one on a tab nobody
 		// is looking at; catch up as soon as it becomes visible again.
 		const refreshInterval = setInterval(() => {
