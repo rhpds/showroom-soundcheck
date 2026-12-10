@@ -18,6 +18,7 @@
 	import WorkshopTimeline from '$lib/components/WorkshopTimeline.svelte';
 	import WorkshopSummaryCards from '$lib/components/WorkshopSummaryCards.svelte';
 	import WorkshopFilterBar from '$lib/components/WorkshopFilterBar.svelte';
+	import { buildFilterQuery, clearSavedFilterQuery, saveFilterQuery } from '$lib/workshopFilters';
 
 	let { data: pageData } = $props();
 
@@ -132,6 +133,25 @@
 			untrack(() => loadData());
 		}
 	});
+
+	// Remember the last explicit filter set so a bare /workshops visit (sidebar
+	// link) can restore it; see `load()` in +page.ts. Saved from `pageData`, not
+	// the local state, so it covers user edits, shared links and back/forward
+	// alike. Skipped for the built-in defaults (`explicit` false): saving those
+	// would freeze today's server-provided default clusters into the user's
+	// preferences.
+	$effect(() => {
+		if (!pageData.explicit) return;
+		const f = pageData.filters;
+		saveFilterQuery(buildFilterQuery({ ...f, multiAssetOnly: f.multiAssetOnly ?? false }));
+	});
+
+	// Go back to the built-in default view. "Clear all" can't do this: it means
+	// *no* filters, which is a different (and now persisted) state.
+	function resetToDefaults() {
+		clearSavedFilterQuery();
+		void goto(page.url.pathname, { noScroll: true, keepFocus: true });
+	}
 
 	function matchesEnvironment(item: WorkshopDashboardItem): boolean {
 		if (selectedEnvironments.length === 0) return true;
@@ -256,19 +276,19 @@
 	}
 
 	function syncFiltersToUrl() {
-		const params = new URLSearchParams();
-		for (const c of selectedClusters) params.append('cluster', c);
-		if (whiteGlove) params.set('white_glove', 'true');
-		if (multiAssetOnly) params.set('multi_asset', 'true');
-		if (provisionType !== 'all') params.set('provision_type', provisionType);
-		for (const e of selectedEnvironments) params.append('environment', e);
-		for (const s of selectedStatuses) params.append('status', s);
-		if (hasFailures) params.set('has_failures', 'true');
-		if (minSize > WORKSHOP_SIZE_MIN) params.set('size_min', String(minSize));
-		if (maxSize < WORKSHOP_SIZE_MAX) params.set('size_max', String(maxSize));
-		if (search) params.set('search', search);
-		params.set('time', timeWindow);
-		const qs = params.toString();
+		const qs = buildFilterQuery({
+			selectedClusters,
+			whiteGlove,
+			multiAssetOnly,
+			provisionType,
+			selectedEnvironments,
+			selectedStatuses,
+			hasFailures,
+			minSize,
+			maxSize,
+			search,
+			timeWindow
+		});
 		// A real navigation (replacing the current entry), not shallow routing's
 		// `replaceState`: that only rewrites the address bar, while SvelteKit keeps
 		// recording the *original* URL for the history entry. Going Back to it
@@ -389,6 +409,7 @@
 	bind:maxSize
 	bind:search
 	onchange={handleFilterChange}
+	onreset={resetToDefaults}
 />
 
 <!-- Content -->

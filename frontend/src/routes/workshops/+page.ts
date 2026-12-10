@@ -1,3 +1,4 @@
+import { redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { getClusters } from '$lib/api';
 import type { WorkshopStatus } from '$lib/types';
@@ -14,6 +15,7 @@ import {
 	type TimeWindowFilter,
 	type EnvironmentType
 } from '$lib/utils';
+import { loadSavedFilterQuery, pruneUnknownClusters } from '$lib/workshopFilters';
 
 type ClustersResponse = Awaited<ReturnType<typeof getClusters>>;
 
@@ -39,6 +41,19 @@ function parseSizeParam(raw: string | null, fallback: number): number {
 
 export const load: PageLoad = async ({ url }) => {
 	const hasAnyParams = url.searchParams.toString().length > 0;
+
+	// Precedence: URL params > last-used filters > built-in defaults. A bare
+	// /workshops (e.g. the sidebar link) restores the last explicit filter set by
+	// redirecting to it, so the URL stays the single source of truth: shareable,
+	// and Back works. Explicit URLs are never overridden. `ssr` is off, so
+	// localStorage is always available here.
+	if (!hasAnyParams) {
+		const saved = loadSavedFilterQuery();
+		if (saved) {
+			const { clusters } = await loadClusters();
+			redirect(307, `${url.pathname}?${pruneUnknownClusters(saved, clusters)}`);
+		}
+	}
 
 	const rawClusters = url.searchParams.getAll('cluster');
 	const whiteGlove = url.searchParams.get('white_glove') === 'true';
@@ -100,6 +115,9 @@ export const load: PageLoad = async ({ url }) => {
 
 	return {
 		clusters: clustersResp.clusters,
+		// False when the filters are just the built-in defaults (bare URL, nothing
+		// saved); those must not be saved as "last used".
+		explicit: hasAnyParams,
 		filters: {
 			selectedClusters,
 			whiteGlove,
