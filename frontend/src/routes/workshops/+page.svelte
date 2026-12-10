@@ -99,9 +99,9 @@
 		search = f.search ?? '';
 	});
 
-	function matchesEnvironment(name: string): boolean {
+	function matchesEnvironment(item: WorkshopDashboardItem): boolean {
 		if (selectedEnvironments.length === 0) return true;
-		const env = extractEnvironment(name);
+		const env = extractEnvironment(item);
 		return env !== null && selectedEnvironments.includes(env);
 	}
 
@@ -121,13 +121,11 @@
 		return inRange(item.users_total) || inRange(item.provision_ordered);
 	}
 
-	let filteredItems = $derived(
-		data.items.filter((w) => matchesEnvironment(w.name) && matchesSize(w))
-	);
+	let filteredItems = $derived(data.items.filter((w) => matchesEnvironment(w) && matchesSize(w)));
 
 	let filteredMultiWorkshops = $derived(
 		(data.multi_workshops ?? []).filter((mw) =>
-			mw.children.some((child) => matchesEnvironment(child.name) && matchesSize(child))
+			mw.children.some((child) => matchesEnvironment(child) && matchesSize(child))
 		)
 	);
 
@@ -144,7 +142,7 @@
 		buildWorkshopSummary([
 			...(multiAssetOnly ? [] : filteredItems),
 			...(data.multi_workshops ?? []).flatMap((mw) =>
-				mw.children.filter((child) => matchesEnvironment(child.name) && matchesSize(child))
+				mw.children.filter((child) => matchesEnvironment(child) && matchesSize(child))
 			)
 		])
 	);

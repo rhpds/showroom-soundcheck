@@ -261,18 +261,43 @@ export function environmentLabel(env: EnvironmentType): string {
 	return ENVIRONMENT_LABELS[env];
 }
 
-/**
- * Extract environment from a workshop name.
- * Names follow the pattern: `namespace.catalog-item.{env}-{random}`,
- * e.g. "openshift-cnv.ocp-virt-roadshow-2026.dev-z66th" -> "dev"
- */
-export function extractEnvironment(name: string): EnvironmentType | null {
-	const lastSegment = name.split('.').pop() ?? '';
+function matchEnvironmentSegment(
+	segment: string,
+	allowRandomSuffix: boolean
+): EnvironmentType | null {
 	for (const env of ENVIRONMENT_VALUES) {
-		if (lastSegment.startsWith(`${env}-`) || lastSegment === env) {
+		if (segment === env || (allowRandomSuffix && segment.startsWith(`${env}-`))) {
 			return env;
 		}
 	}
+	return null;
+}
+
+/**
+ * Derive a workshop's environment (prod/dev/test/event).
+ *
+ * Sources, in priority order:
+ * 1. `catalog_item`'s last dot-segment, e.g. "rh1-2027.lb2081a-pqc.event" ->
+ *    "event". This is the most reliable signal: the Kubernetes object `name`
+ *    is truncated to 63 chars, which can cut the stage mid-word
+ *    ("...crypto.eve-5n4o1"), so it can't be trusted on its own.
+ * 2. `name`'s last dot-segment, `{env}-{random}`, e.g.
+ *    "openshift-cnv.ocp-virt-roadshow-2026.dev-z66th" -> "dev".
+ * 3. `namespace` prefix `event-`: SelfPacedLabs have neither a stage suffix
+ *    in the catalog item nor dots in the name, but live in `event-*` namespaces.
+ */
+export function extractEnvironment(
+	item: Pick<WorkshopDashboardItem, 'name' | 'catalog_item' | 'namespace'>
+): EnvironmentType | null {
+	const catalogSegment = (item.catalog_item ?? '').split('.').pop() ?? '';
+	const fromCatalog = matchEnvironmentSegment(catalogSegment, false);
+	if (fromCatalog) return fromCatalog;
+
+	const nameSegment = (item.name ?? '').split('.').pop() ?? '';
+	const fromName = matchEnvironmentSegment(nameSegment, true);
+	if (fromName) return fromName;
+
+	if ((item.namespace ?? '').startsWith('event-')) return 'event';
 	return null;
 }
 
