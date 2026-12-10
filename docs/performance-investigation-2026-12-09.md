@@ -1,6 +1,20 @@
 # Soundcheck UI lag: investigation and plan (2026-12-09)
 
-Status: **investigation complete, no code changed. Reviewed and re-planned 2026-12-10** (see [section 0](#0-review-update-2026-12-10)). This document is the hand-off for the implementation phase.
+Status: **investigation complete. Reviewed and re-planned 2026-12-10** (see [section 0](#0-review-update-2026-12-10)). **Phases 0 to 4 are implemented on branch `perf/ui-lag-fixes`; Phase 5 (verify on dev) is outstanding.** See [Implementation status](#implementation-status-2026-12-10) for what was measured locally.
+
+### Implementation status (2026-12-10)
+
+Measured on a local stack (Postgres 16, Redis, real backend, real `server.js`, headless Chrome), **not on dev**, so treat them as evidence the fixes work, not as the Phase 5 numbers.
+
+| Phase | Result |
+|---|---|
+| 0: list row settle uses `/summary` | done; fetch is a fixed-size summary instead of the full session |
+| 1: Node server | 22 tests; shell plus 9 assets about 1,970 KB to about 148 KB with brotli; `304` revalidation is 0 bytes; proxy leak test fails on the old server |
+| 2: slim payload, lazy detail, gzip | 400-target seed: 24.0 MB to 0.2 MB (7 KB gzipped); drawer detail about 19 KB on open |
+| 3: delta SSE | 200-target live run: 39.7 MB to 0.65 MB over the stream (about 60x) |
+| 4: rendering and navigation | 1,099-target session: DOM 20,052 to 1,970 nodes; tab switch (Healthy / All) 95-166 ms / 117-119 ms to 30-33 ms / 35-36 ms; progress bar only after 150 ms; hover preload fetches the session route chunks; workshops loads clusters and workshops concurrently when the URL has params, and skips the cluster request on a revisit |
+
+Not done or not verified: the OAuth-proxy hop, a real 1,000+ target run, main-thread cost during a live large run, the workshops refresh pausing in a hidden tab (headless Chrome can't toggle `document.hidden`), and `qa_healthcheck` truncation (product decision).
 
 - Environment tested: dev, `https://showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.redhat.com`
 - Repo state when investigated: `main` @ `7338cba` ("live-update sessions and groups list status via SSE (#60)"), deploy manifests at `v1.9.0`
