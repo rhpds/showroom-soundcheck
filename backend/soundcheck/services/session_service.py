@@ -259,6 +259,50 @@ async def fetch_target_with_results(
     return target, results
 
 
+async def fetch_targets_with_results(
+    db: AsyncSession,
+    session_id: str,
+    target_ids: Sequence[int],
+    *,
+    with_detail: bool = False,
+) -> tuple[list[SessionTarget], list[CheckResult]]:
+    """Load several targets of one session and all their results in two queries.
+
+    The batched form of `fetch_target_with_results`, for the SSE delta stream,
+    which coalesces a burst of `target_update` events into one read. Scoped to
+    `session_id` so a stray id can't pull in another session's rows.
+    """
+    if not target_ids:
+        return [], []
+    targets = list(
+        (
+            await db.execute(
+                select(SessionTarget).where(
+                    SessionTarget.session_id == session_id,
+                    col(SessionTarget.id).in_(list(target_ids)),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    found = [t.id for t in targets]
+    results: list[CheckResult] = []
+    if found:
+        results = list(
+            (
+                await db.execute(
+                    _results_select(with_detail=with_detail)
+                    .where(col(CheckResult.target_id).in_(found))
+                    .order_by(col(CheckResult.checked_at).desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return targets, results
+
+
 async def fetch_target_results(db: AsyncSession, session_id: str, target_id: int) -> list[CheckResult] | None:
     """Full results (including `detail`) for one target of one session, newest first.
 
