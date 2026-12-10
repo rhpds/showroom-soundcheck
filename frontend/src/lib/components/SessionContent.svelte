@@ -1,11 +1,11 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
-	import { getSession, cloneSession, sessionStream } from '$lib/api';
+	import { onDestroy, tick, untrack } from 'svelte';
+	import { getSession, getTargetResults, cloneSession, sessionStream } from '$lib/api';
 	import { formatDuration, formatTimestamp, sessionRuntimeMs } from '$lib/utils';
 	import StatusBadge from '$lib/components/StatusBadge.svelte';
 	import Spinner from '$lib/components/Spinner.svelte';
 	import TargetDetail from '$lib/components/TargetDetail.svelte';
-	import type { SessionDetail, TargetPublic } from '$lib/types';
+	import type { CheckResultPublic, SessionDetail, TargetPublic } from '$lib/types';
 	import {
 		ISSUE_STATUSES,
 		IN_PROGRESS_STATUSES,
@@ -36,6 +36,14 @@
 	let abortController: AbortController | null = null;
 
 	let selectedTargetId = $state<number | null>(null);
+	// The session payload and stream events leave out each result's `detail` (it is
+	// most of the bytes). It is fetched when a target is opened and kept here,
+	// keyed by result id so a newer result for the same target refetches. Capped:
+	// one qa-automation log can be megabytes.
+	const DETAIL_CACHE_MAX = 20;
+	let fetchedResults = $state.raw(new Map<number, CheckResultPublic>());
+	let detailError = $state<{ resultId: number; message: string } | null>(null);
+	let detailRetry = $state(0);
 	let cloneError = $state('');
 	let streamFailed = $state(false);
 
@@ -44,6 +52,8 @@
 		retryCount = 0;
 		filter = 'all';
 		selectedTargetId = null;
+		fetchedResults = new Map();
+		detailError = null;
 		cloneError = '';
 		loadError = '';
 		streamFailed = false;
@@ -79,7 +89,11 @@
 		notFound = false;
 		loadError = '';
 		try {
-			const result = await getSession(sessionId, { signal: abortController.signal });
+			const result = await getSession(
+				sessionId,
+				{ signal: abortController.signal },
+				{ includeDetail: false }
+			);
 			if (myLoadId !== currentLoadId) return;
 			data = result;
 			if (!result.session) {
@@ -247,6 +261,56 @@
 			? (data.results.find((r) => r.target_id === selectedTargetId) ?? null)
 			: null
 	);
+
+	// `selectedResult` is replaced by every stream event; these primitives only
+	// change when something the detail fetch cares about does.
+	let selectedResultId = $derived(selectedResult?.id ?? null);
+	// An older backend (or a stream event from before an upgrade) may still send
+	// the detail inline; use it rather than fetching.
+	let selectedHasInlineDetail = $derived(!!selectedResult?.detail);
+
+	let drawerResult = $derived.by(() => {
+		if (!selectedResult || selectedResult.detail) return selectedResult;
+		return fetchedResults.get(selectedResult.id) ?? selectedResult;
+	});
+	let detailLoading = $derived(
+		selectedResult !== null &&
+			!selectedResult.detail &&
+			!fetchedResults.has(selectedResult.id) &&
+			detailError?.resultId !== selectedResult.id
+	);
+
+	$effect(() => {
+		const resultId = selectedResultId;
+		const targetId = selectedTargetId;
+		void detailRetry;
+		if (resultId === null || targetId === null || selectedHasInlineDetail) return;
+		if (untrack(() => fetchedResults.has(resultId))) return;
+
+		const ctrl = new AbortController();
+		detailError = null;
+		getTargetResults(sessionId, targetId, { signal: ctrl.signal })
+			.then((results) => {
+				if (ctrl.signal.aborted) return;
+				const full = results.find((r) => r.id === resultId) ?? results[0];
+				if (!full) {
+					detailError = { resultId, message: 'No check results found for this target' };
+					return;
+				}
+				const next = new Map(fetchedResults);
+				next.set(resultId, full);
+				if (next.size > DETAIL_CACHE_MAX) next.delete(next.keys().next().value as number);
+				fetchedResults = next;
+			})
+			.catch((e) => {
+				if (ctrl.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
+				detailError = {
+					resultId,
+					message: e instanceof Error ? e.message : 'Failed to load check detail'
+				};
+			});
+		return () => ctrl.abort();
+	});
 </script>
 
 {#if loading}
@@ -703,7 +767,15 @@
 	{#if selectedTargetId}
 		<TargetDetail
 			target={data.targets.find((t) => t.id === selectedTargetId) ?? null}
-			result={selectedResult}
+			result={drawerResult}
+			{detailLoading}
+			detailError={detailError && detailError.resultId === selectedResultId
+				? detailError.message
+				: ''}
+			onRetryDetail={() => {
+				detailError = null;
+				detailRetry++;
+			}}
 			catalogBaseUrl={data.session.catalog_base_url}
 			onClose={() => (selectedTargetId = null)}
 		/>

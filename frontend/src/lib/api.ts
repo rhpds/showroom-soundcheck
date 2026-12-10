@@ -1,4 +1,5 @@
 import type {
+	CheckResultPublic,
 	SessionDetail,
 	SessionSummary,
 	SessionListItem,
@@ -45,8 +46,29 @@ export async function listSessions(
 	return fetchJson(`${BASE}/sessions${qs ? `?${qs}` : ''}`, init);
 }
 
-export async function getSession(sessionId: string, init?: RequestInit): Promise<SessionDetail> {
-	return fetchJson(`${BASE}/sessions/${sessionId}`, init);
+/**
+ * Full session: targets and results.
+ *
+ * Pass `includeDetail: false` to leave each result's `detail` out. It is most
+ * of the payload (7 MB of 8 MB for a 1,099-target session) and only the target
+ * drawer needs it, via `getTargetResults`.
+ */
+export async function getSession(
+	sessionId: string,
+	init?: RequestInit,
+	opts: { includeDetail?: boolean } = {}
+): Promise<SessionDetail> {
+	const qs = opts.includeDetail === false ? '?include_detail=false' : '';
+	return fetchJson(`${BASE}/sessions/${sessionId}${qs}`, init);
+}
+
+/** One target's results with `detail`, newest first. The lazy half of `getSession(..., { includeDetail: false })`. */
+export async function getTargetResults(
+	sessionId: string,
+	targetId: number,
+	init?: RequestInit
+): Promise<CheckResultPublic[]> {
+	return fetchJson(`${BASE}/sessions/${sessionId}/targets/${targetId}/results`, init);
 }
 
 /**

@@ -2,6 +2,7 @@
 	import { onDestroy } from 'svelte';
 	import StatusBadge from './StatusBadge.svelte';
 	import Modal from './Modal.svelte';
+	import Spinner from './Spinner.svelte';
 	import type {
 		TargetPublic,
 		CheckResultPublic,
@@ -13,11 +14,18 @@
 	let {
 		target,
 		result,
+		detailLoading = false,
+		detailError = '',
+		onRetryDetail,
 		catalogBaseUrl = '',
 		onClose
 	}: {
 		target: TargetPublic | null;
 		result: CheckResultPublic | null;
+		/** The result's `detail` is being fetched (the session payload omits it). */
+		detailLoading?: boolean;
+		detailError?: string;
+		onRetryDetail?: () => void;
 		catalogBaseUrl?: string;
 		onClose: () => void;
 	} = $props();
@@ -235,6 +243,26 @@
 					</div>
 					<h4 class="pf-v6-c-alert__title">Error</h4>
 					<div class="pf-v6-c-alert__description td__error-message">{target.error_message}</div>
+				</div>
+			{/if}
+
+			{#if detailLoading}
+				<div class="td__detail" aria-live="polite">
+					<Spinner size="sm" text="Loading check detail" />
+				</div>
+			{:else if detailError}
+				<div class="td__detail">
+					<div class="pf-v6-c-alert pf-m-danger pf-m-inline" role="alert">
+						<h4 class="pf-v6-c-alert__title">Couldn't load check detail</h4>
+						<div class="pf-v6-c-alert__description">{detailError}</div>
+						{#if onRetryDetail}
+							<div class="pf-v6-c-alert__action-group">
+								<button class="pf-v6-c-button pf-m-link pf-m-inline" onclick={onRetryDetail}>
+									Retry
+								</button>
+							</div>
+						{/if}
+					</div>
 				</div>
 			{/if}
 
