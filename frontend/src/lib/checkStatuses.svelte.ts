@@ -6,9 +6,10 @@ export function checkStatusColor(status: CheckSessionStatus): string {
 		case 'completed':
 			return 'green';
 		case 'running':
+			return 'blue';
 		case 'queued':
 		case 'pending':
-			return 'blue';
+			return 'gold';
 		case 'failed':
 			return 'red';
 	}
