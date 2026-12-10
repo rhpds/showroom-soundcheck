@@ -231,7 +231,7 @@
 				<th class="pf-v6-c-table__th col-actions" aria-label="Actions"></th>
 			</tr>
 		</thead>
-		<tbody class="pf-v6-c-table__tbody">
+		<tbody class="pf-v6-c-table__tbody" data-sveltekit-preload-data="hover">
 			{#each data.items as group (group.group_id)}
 				<tr
 					class="pf-v6-c-table__tr pf-m-clickable"

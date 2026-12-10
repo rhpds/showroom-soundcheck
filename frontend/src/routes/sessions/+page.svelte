@@ -261,7 +261,9 @@
 				<th class="pf-v6-c-table__th col-actions" aria-label="Actions"></th>
 			</tr>
 		</thead>
-		<tbody class="pf-v6-c-table__tbody">
+		<!-- Hovering a row's link warms the destination's code (the session page
+		     fetches its data itself, so there is no load() to preload). -->
+		<tbody class="pf-v6-c-table__tbody" data-sveltekit-preload-data="hover">
 			{#each data.items as session (session.session_id)}
 				{@const runtimeMs = sessionRuntimeMs(session.created_at, session.completed_at)}
 				<tr
