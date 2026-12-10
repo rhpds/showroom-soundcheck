@@ -2,8 +2,7 @@
 
 import asyncio
 import json
-import time
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
 from typing import Annotated, Literal
 
@@ -25,14 +24,20 @@ from ..schemas import (
     SessionListItem,
     SessionSummary,
     SessionTargetCounts,
-    SessionUpdate,
     StatusResponse,
 )
 from ..services import session_service
+from ..services.session_service import SESSION_TERMINAL_STATUSES
 from ..utils import InputValidationError, parse_check_params
 from ..worker import queue
 from ._serializers import result_to_public, session_to_list_item, session_to_public, target_to_public
-from ._sse import sse_capacity_guard, stream_status_changes
+from ._sse import (
+    SESSION_STREAM_MAX_IDLE_SECONDS,
+    session_update_event,
+    sse_capacity_guard,
+    stream_session_deltas,
+    stream_status_changes,
+)
 
 _sse_semaphore = asyncio.Semaphore(MAX_SSE_CONNECTIONS)
 _sse_guard = sse_capacity_guard(_sse_semaphore)
@@ -315,49 +320,6 @@ async def toggle_pin(session_id: str, db: DbSession):
     return PinnedResponse(pinned=cs.pinned)
 
 
-def _sse_update(
-    session_id: str,
-    status: str,
-    targets_cache: dict[int, SessionTarget],
-    results_cache: dict[int, CheckResult],
-    session: "CheckSession | None" = None,
-    *,
-    only_targets: Collection[int] | None = None,
-) -> ServerSentEvent:
-    """Build a stream event from the in-memory caches.
-
-    With `only_targets`, emit a `partial` update carrying just those targets and
-    all of their results (the delta stream); otherwise the whole cache.
-    """
-    if only_targets is None:
-        targets = list(targets_cache.values())
-        results = list(results_cache.values())
-    else:
-        wanted = set(only_targets)
-        targets = [t for tid, t in targets_cache.items() if tid in wanted]
-        results = [r for r in results_cache.values() if r.target_id in wanted]
-    update = SessionUpdate(
-        session_id=session_id,
-        status=status,
-        partial=only_targets is not None,
-        session=session_to_public(session) if session else None,
-        targets=[target_to_public(t) for t in targets],
-        # Stream events never carry `detail`; the UI fetches it per target from
-        # /{session_id}/targets/{id}/results.
-        results=[result_to_public(r, with_detail=False) for r in results],
-    )
-    event = "session_complete" if status in ("completed", "failed") else "session_update"
-    return ServerSentEvent(data=update, event=event)
-
-
-# Delta stream: at most one event per this many seconds, however many pub/sub
-# messages arrived. A 1,099-target run emits ~2,200 target events within a few
-# minutes; without this each one would cost a DB read and an SSE event.
-DELTA_COALESCE_SECONDS = 0.25
-SESSION_STREAM_MAX_IDLE_SECONDS = 600
-_TERMINAL_SESSION_STATUSES = frozenset({"completed", "failed"})
-
-
 async def _load_session_slim(session_id: str) -> dict:
     async with async_session_factory() as db:
         return await session_service.fetch_session_data(db, session_id, with_detail=False)
@@ -366,129 +328,6 @@ async def _load_session_slim(session_id: str) -> dict:
 async def _load_targets_slim(session_id: str, target_ids: Sequence[int]):
     async with async_session_factory() as db:
         return await session_service.fetch_targets_with_results(db, session_id, target_ids)
-
-
-async def stream_session_deltas(
-    request: Request,
-    *,
-    redis,
-    session_id: str,
-    load_session,
-    load_targets,
-    max_idle_seconds: float = SESSION_STREAM_MAX_IDLE_SECONDS,
-    coalesce_seconds: float = DELTA_COALESCE_SECONDS,
-) -> AsyncIterator[ServerSentEvent]:
-    """Incremental, coalesced variant of the session stream (`?mode=delta`).
-
-    The legacy stream answers *every* pub/sub message with the whole session,
-    so total bytes grow with targets squared. This one:
-      * sends a full snapshot first, and again after `session_queued`,
-        `session_running` or an unknown target (`partial=false`);
-      * otherwise sends `partial=true` events holding only the targets that
-        changed, with all of their results;
-      * folds a burst of messages into one event and one `IN (...)` query: an
-        event goes out immediately if `coalesce_seconds` have passed since the
-        last one, else when the window closes (leading edge, so a lone event
-        isn't delayed);
-      * flushes immediately on `session_complete`, which ends the stream.
-    Like the legacy stream it ends silently after `max_idle_seconds` without a
-    message, and subscribes before reading so nothing is lost in between.
-    """
-    pubsub = redis.pubsub()
-    await pubsub.subscribe(f"session:{session_id}")
-    try:
-        data = await load_session(session_id)
-        cs = data["session"]
-        if not cs:
-            return
-        status = cs.status
-        targets_cache: dict[int, SessionTarget] = {t.id: t for t in data["targets"]}
-        results_cache: dict[int, CheckResult] = {r.id: r for r in data["results"]}
-        yield _sse_update(session_id, status, targets_cache, results_cache, session=cs)
-        if status in _TERMINAL_SESSION_STATUSES:
-            return
-
-        reload_ids: set[int] = set()  # re-read from the DB at the next flush
-        touched: set[int] = set()  # included in the next event (reload_ids plus in-memory flips)
-        resync = False  # next event must be a full snapshot
-        complete = False
-        last_flush = last_message = time.monotonic()
-
-        while True:
-            if await request.is_disconnected():
-                return
-            now = time.monotonic()
-            if now - last_message >= max_idle_seconds:
-                return
-
-            pending = resync or complete or bool(touched)
-            poll = 1.0
-            if pending:
-                poll = max(0.01, min(poll, coalesce_seconds - (now - last_flush)))
-
-            msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=poll)
-            if msg and msg.get("data"):
-                last_message = time.monotonic()
-                raw = msg["data"]
-                event_data = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
-                event_type = event_data.get("type")
-
-                if event_type == "session_complete":
-                    complete = True
-                elif event_type in ("session_queued", "session_running"):
-                    resync = True
-                elif event_type == "target_update":
-                    target_id = event_data.get("target_id")
-                    if target_id:
-                        reload_ids.add(target_id)
-                        touched.add(target_id)
-                elif event_type == "targets_queued":
-                    for target_id in event_data.get("target_ids", []):
-                        if target_id in targets_cache:
-                            targets_cache[target_id].status = "queued"
-                            touched.add(target_id)
-                        else:
-                            resync = True
-                elif event_type == "target_started":
-                    target_id = event_data.get("target_id")
-                    if target_id in targets_cache:
-                        # Known target: flip it in memory, no DB read.
-                        targets_cache[target_id].status = "running"
-                        touched.add(target_id)
-                    else:
-                        resync = True
-
-            pending = resync or complete or bool(touched)
-            if not pending or (not complete and time.monotonic() - last_flush < coalesce_seconds):
-                continue
-
-            if resync or complete:
-                data = await load_session(session_id)
-                cs = data["session"]
-                if not cs:
-                    return
-                status = cs.status
-                targets_cache = {t.id: t for t in data["targets"]}
-                results_cache = {r.id: r for r in data["results"]}
-                yield _sse_update(session_id, status, targets_cache, results_cache, session=cs)
-                if complete:
-                    return
-            else:
-                if reload_ids:
-                    targets, results = await load_targets(session_id, sorted(reload_ids))
-                    for t in targets:
-                        targets_cache[t.id] = t
-                    for r in results:
-                        results_cache[r.id] = r
-                yield _sse_update(session_id, status, targets_cache, results_cache, only_targets=touched)
-
-            reload_ids.clear()
-            touched.clear()
-            resync = False
-            last_flush = time.monotonic()
-    finally:
-        await pubsub.unsubscribe(f"session:{session_id}")
-        await pubsub.close()
 
 
 @router.get(
@@ -531,7 +370,7 @@ async def stream_session(
                 yield event
         return
 
-    MAX_WAIT_SECONDS = 600
+    MAX_WAIT_SECONDS = SESSION_STREAM_MAX_IDLE_SECONDS
 
     async def _full_refresh(session_id):
         """Re-fetch all session data from DB and rebuild caches."""
@@ -552,7 +391,7 @@ async def stream_session(
         targets_cache: dict[int, SessionTarget] = {t.id: t for t in data["targets"]}
         results_cache: dict[int, CheckResult] = {r.id: r for r in data["results"]}
 
-        yield _sse_update(
+        yield session_update_event(
             session_id,
             session_status,
             targets_cache,
@@ -560,7 +399,7 @@ async def stream_session(
             session=cs,
         )
 
-        if session_status in ("completed", "failed"):
+        if session_status in SESSION_TERMINAL_STATUSES:
             return
 
         elapsed = 0
@@ -581,7 +420,7 @@ async def stream_session(
                     if data["session"]:
                         targets_cache = {t.id: t for t in data["targets"]}
                         results_cache = {r.id: r for r in data["results"]}
-                        yield _sse_update(
+                        yield session_update_event(
                             session_id,
                             data["session"].status,
                             targets_cache,
@@ -603,7 +442,7 @@ async def stream_session(
                             targets_cache[target.id] = target
                         for r in results:
                             results_cache[r.id] = r
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,
@@ -617,7 +456,7 @@ async def stream_session(
                         session_status = cs.status
                         targets_cache = {t.id: t for t in data["targets"]}
                         results_cache = {r.id: r for r in data["results"]}
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,
@@ -636,7 +475,7 @@ async def stream_session(
                     else:
                         for tid in target_ids:
                             targets_cache[tid].status = "queued"
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,
@@ -653,7 +492,7 @@ async def stream_session(
                         if data["session"]:
                             targets_cache = {t.id: t for t in data["targets"]}
                             results_cache = {r.id: r for r in data["results"]}
-                    yield _sse_update(
+                    yield session_update_event(
                         session_id,
                         session_status,
                         targets_cache,

@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 # group detail stream uses (routes/groups.py `_group_has_active`) -- or every
 # never-run group on screen would hold a stream open for nothing.
 SESSION_ACTIVE_STATUSES = frozenset({"pending", "queued", "running"})
+SESSION_TERMINAL_STATUSES = frozenset({"completed", "failed"})
 GROUP_ACTIVE_STATUSES = frozenset({"running"})
 
 # Mirrors routes/workshops.py _CHECK_STATUS_QUERY — latest session containing a workshop GUID.

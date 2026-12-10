@@ -214,7 +214,7 @@ backend/soundcheck/
 │   ├── health.py                # /api/ping, /api/health, /api/config/clusters
 │   ├── check.py                 # Deep-link /api/check redirect
 │   ├── _serializers.py          # Model → schema serialization helpers
-│   └── _sse.py                  # Shared SSE helpers: connection-limit guard (`MAX_SSE_CONNECTIONS`) + multiplexed status-stream generator
+│   └── _sse.py                  # Shared SSE helpers: connection-limit guard (`MAX_SSE_CONNECTIONS`), multiplexed status-stream generator, per-session delta-stream generator
 ├── services/
 │   ├── check_service.py        # Two-tier health check logic
 │   ├── babylon_service.py      # GUID/workshop/pool → URL resolution

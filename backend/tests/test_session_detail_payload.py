@@ -33,6 +33,7 @@ from soundcheck.database import get_db
 from soundcheck.models import CheckResult, CheckSession, SessionTarget
 from soundcheck.routes import sessions
 from soundcheck.routes._serializers import result_to_public
+from soundcheck.routes._sse import session_update_event
 from soundcheck.services import session_service
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
@@ -200,7 +201,7 @@ class TestStreamIsSlim:
     def test_sse_update_carries_no_detail(self) -> None:
         """Every stream event resends the whole cache, so a detail in it would
         be multiplied by the number of events."""
-        event = sessions._sse_update(
+        event = session_update_event(
             "s1",
             "running",
             {10: make_target()},

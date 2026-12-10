@@ -21,8 +21,8 @@ from fastapi import FastAPI
 
 from soundcheck.database import get_db
 from soundcheck.models import CheckResult, CheckSession, SessionTarget
-from soundcheck.routes import sessions
-from soundcheck.routes.sessions import DELTA_COALESCE_SECONDS, stream_session_deltas
+from soundcheck.routes import _sse, sessions
+from soundcheck.routes._sse import DELTA_COALESCE_SECONDS, stream_session_deltas
 from soundcheck.services import session_service
 
 NOW = datetime(2026, 12, 10, tzinfo=UTC)
@@ -125,7 +125,7 @@ class FakeRequest:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     c = Clock()
-    monkeypatch.setattr(sessions, "time", SimpleNamespace(monotonic=c.monotonic))
+    monkeypatch.setattr(_sse, "time", SimpleNamespace(monotonic=c.monotonic))
     return c
 
 
