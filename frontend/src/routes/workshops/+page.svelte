@@ -174,7 +174,11 @@
 		handleFilterChange();
 	}
 
+	const REFRESH_INTERVAL_MS = 60_000;
+	let lastLoadAt = Date.now();
+
 	async function loadData(opts: { showSkeleton?: boolean } = {}) {
+		lastLoadAt = Date.now();
 		workshopAbort?.abort();
 		workshopAbort = new AbortController();
 		const signal = workshopAbort.signal;
@@ -273,12 +277,19 @@
 		} else {
 			checks.load();
 		}
+		// Each refresh is a live Kubernetes read, so don't spend one on a tab nobody
+		// is looking at; catch up as soon as it becomes visible again.
 		const refreshInterval = setInterval(() => {
-			if (!error) loadData();
-		}, 60000);
+			if (!error && !document.hidden) loadData();
+		}, REFRESH_INTERVAL_MS);
+		function onVisibilityChange() {
+			if (!document.hidden && !error && Date.now() - lastLoadAt >= REFRESH_INTERVAL_MS) loadData();
+		}
+		document.addEventListener('visibilitychange', onVisibilityChange);
 		return () => {
 			workshopAbort?.abort();
 			clearInterval(refreshInterval);
+			document.removeEventListener('visibilitychange', onVisibilityChange);
 			checks.destroy();
 		};
 	});
