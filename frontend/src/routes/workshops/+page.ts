@@ -51,7 +51,7 @@ export const load: PageLoad = async ({ url, depends }) => {
 		const query = saved
 			? pruneUnknownClusters(saved, clustersResp.clusters)
 			: buildFilterQuery(defaultFilters(clustersResp.default_clusters));
-		redirect(307, `${url.pathname}?${query}${url.hash}`);
+		redirect(307, `${url.pathname}?${query}`);
 	}
 
 	// With params in the URL the request doesn't depend on the cluster list, so
