@@ -105,11 +105,19 @@
 		saveFilterQuery(buildFilterQuery(pageData.filters));
 	});
 
+	// The one place that navigates to a filter URL. Keeps the user's scroll position
+	// and focus (they are typing in or clicking the filter bar). These are the
+	// SvelteKit 2 option names; SvelteKit 3 renamed them to `replace` and
+	// `reset: false`, so update here only when upgrading.
+	function navigateTo(href: string, opts: { replace: boolean }) {
+		void goto(href, { replaceState: opts.replace, noScroll: true, keepFocus: true });
+	}
+
 	// Go back to the built-in default view. "Clear all" can't do this: it means
 	// *no* filters, which is a different (and now persisted) state.
 	function resetToDefaults() {
 		clearSavedFilterQuery();
-		void goto(page.url.pathname, { noScroll: true, keepFocus: true });
+		navigateTo(page.url.pathname, { replace: false });
 	}
 
 	function matchesEnvironment(item: WorkshopDashboardItem): boolean {
@@ -217,15 +225,7 @@
 			search,
 			timeWindow
 		});
-		// A real navigation (replacing the current entry), not shallow routing's
-		// `replaceState`: that only rewrites the address bar, while SvelteKit keeps
-		// recording the *original* URL for the history entry. Going Back to it
-		// then re-ran `load()` for the stale URL while the bar showed the filters.
-		void goto(`${page.url.pathname}?${qs}`, {
-			replaceState: true,
-			noScroll: true,
-			keepFocus: true
-		});
+		navigateTo(`${page.url.pathname}?${qs}`, { replace: true });
 	}
 
 	// A filter change is a navigation: `load()` reruns for the new URL and
