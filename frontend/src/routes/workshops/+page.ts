@@ -3,10 +3,11 @@ import type { PageLoad } from './$types';
 import { getClusters } from '$lib/api';
 import type { WorkshopListResponse } from '$lib/types';
 import {
+	buildFilterQuery,
+	defaultFilters,
 	loadSavedFilterQuery,
 	parseFilters,
-	pruneUnknownClusters,
-	type WorkshopFilters
+	pruneUnknownClusters
 } from '$lib/workshopFilters';
 import { WORKSHOPS_DEPENDENCY, workshopFetcher } from '$lib/workshopData';
 
@@ -37,48 +38,48 @@ export const load: PageLoad = async ({ url, depends }) => {
 
 	const hasAnyParams = url.searchParams.toString().length > 0;
 
-	// Precedence: URL params > last-used filters > built-in defaults. A bare
-	// /workshops (e.g. the sidebar link) restores the last explicit filter set by
-	// redirecting to it, so the URL stays the single source of truth: shareable,
-	// and Back works. Explicit URLs are never overridden. `ssr` is off, so
+	// A bare /workshops always redirects, so the URL is the single source of
+	// truth: shareable, and Back works. Explicit URLs are never overridden.
+	//   precedence: URL params > last-used filters > built-in defaults
+	// The sidebar link restores the last explicit filter set; with nothing saved
+	// the built-in defaults are written into the URL, so a link copied from the
+	// default view shows the same thing to everyone. `ssr` is off, so
 	// localStorage is always available here.
 	if (!hasAnyParams) {
+		const clustersResp = await loadClusters();
 		const saved = loadSavedFilterQuery();
-		if (saved) {
-			const { clusters } = await loadClusters();
-			redirect(307, `${url.pathname}?${pruneUnknownClusters(saved, clusters)}`);
-		}
+		const query = saved
+			? pruneUnknownClusters(saved, clustersResp.clusters)
+			: buildFilterQuery(defaultFilters(clustersResp.default_clusters));
+		redirect(307, `${url.pathname}?${query}${url.hash}`);
 	}
 
-	const fetchResult = (f: WorkshopFilters): Promise<WorkshopsResult> =>
-		workshopFetcher.fetch(f).then(
+	// With params in the URL the request doesn't depend on the cluster list, so
+	// the two run concurrently.
+	const filters = parseFilters(url.searchParams, []);
+	const [clustersResp, result] = await Promise.all([
+		loadClusters(),
+		workshopFetcher.fetch(filters).then(
 			(workshops): WorkshopsResult => ({ workshops, workshopsError: '' }),
 			(e: unknown): WorkshopsResult => ({
 				workshops: null,
 				workshopsError: e instanceof Error ? e.message : 'Failed to load workshops'
 			})
-		);
+		)
+	]);
 
-	// With params in the URL the request doesn't depend on the cluster list, so
-	// the two run concurrently. A bare URL needs the server's default clusters to
-	// know what to request.
-	let clustersResp: ClustersResponse;
-	let filters: WorkshopFilters;
-	let result: WorkshopsResult;
-	if (hasAnyParams) {
-		filters = parseFilters(url.searchParams, []);
-		[clustersResp, result] = await Promise.all([loadClusters(), fetchResult(filters)]);
-	} else {
-		clustersResp = await loadClusters();
-		filters = parseFilters(url.searchParams, clustersResp.default_clusters);
-		result = await fetchResult(filters);
-	}
+	// Whether these filters should be remembered as "last used". The built-in
+	// defaults must not be, unless something else is already remembered: saving
+	// them would freeze today's server-provided default clusters into the user's
+	// preferences, but a user who opens a default-looking link while a different
+	// set is saved expects the link to win.
+	const isDefaultView =
+		buildFilterQuery(filters) === buildFilterQuery(defaultFilters(clustersResp.default_clusters));
+	const explicit = !isDefaultView || loadSavedFilterQuery() !== null;
 
 	return {
 		clusters: clustersResp.clusters,
-		// False when the filters are just the built-in defaults (bare URL, nothing
-		// saved); those must not be saved as "last used".
-		explicit: hasAnyParams,
+		explicit,
 		filters,
 		...result
 	};

@@ -337,7 +337,7 @@
 	bind:maxSize
 	bind:search
 	onchange={handleFilterChange}
-	onreset={resetToDefaults}
+	onreset={pageData.explicit ? resetToDefaults : undefined}
 />
 
 <!-- Content -->
