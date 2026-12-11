@@ -8,7 +8,7 @@
 		"preview": "vite preview",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"test:server": "node --test .docker/server.test.mjs",
-		"test:unit": "node --test src/lib/sessionMerge.test.mjs",
+		"test:unit": "node --test src/lib/sessionMerge.test.mjs src/lib/workshopFilters.test.mjs",
 		"lint": "eslint .",
 		"lint:fix": "eslint --fix .",
 		"format": "prettier --write .",
