@@ -1,7 +1,14 @@
 import { redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
 import { getClusters } from '$lib/api';
-import { loadSavedFilterQuery, parseFilters, pruneUnknownClusters } from '$lib/workshopFilters';
+import type { WorkshopListResponse } from '$lib/types';
+import {
+	loadSavedFilterQuery,
+	parseFilters,
+	pruneUnknownClusters,
+	type WorkshopFilters
+} from '$lib/workshopFilters';
+import { WORKSHOPS_DEPENDENCY, workshopFetcher } from '$lib/workshopData';
 
 type ClustersResponse = Awaited<ReturnType<typeof getClusters>>;
 
@@ -19,7 +26,15 @@ function loadClusters(): Promise<ClustersResponse> {
 	return clustersPromise;
 }
 
-export const load: PageLoad = async ({ url }) => {
+type WorkshopsResult =
+	| { workshops: WorkshopListResponse; workshopsError: '' }
+	| { workshops: null; workshopsError: string };
+
+export const load: PageLoad = async ({ url, depends }) => {
+	// The page refreshes the list (timer, Refresh button) with
+	// `invalidate(WORKSHOPS_DEPENDENCY)`, which reruns only this load.
+	depends(WORKSHOPS_DEPENDENCY);
+
 	const hasAnyParams = url.searchParams.toString().length > 0;
 
 	// Precedence: URL params > last-used filters > built-in defaults. A bare
@@ -35,21 +50,36 @@ export const load: PageLoad = async ({ url }) => {
 		}
 	}
 
-	// The cluster filter is the only default that comes from the server, so it is
-	// needed to resolve the filters when the URL has no params at all.
-	//
-	// `load()` deliberately does NOT fetch the workshop list. Filters are
-	// applied by the component (`loadData`), which is the one place that owns
-	// fetching, aborting superseded requests and the refresh timer. Fetching
-	// here as well would double-request on every filter change, since each
-	// filter change navigates (and so re-runs `load`) to keep the URL in sync.
-	const clustersResp = await loadClusters();
+	const fetchResult = (f: WorkshopFilters): Promise<WorkshopsResult> =>
+		workshopFetcher.fetch(f).then(
+			(workshops): WorkshopsResult => ({ workshops, workshopsError: '' }),
+			(e: unknown): WorkshopsResult => ({
+				workshops: null,
+				workshopsError: e instanceof Error ? e.message : 'Failed to load workshops'
+			})
+		);
+
+	// With params in the URL the request doesn't depend on the cluster list, so
+	// the two run concurrently. A bare URL needs the server's default clusters to
+	// know what to request.
+	let clustersResp: ClustersResponse;
+	let filters: WorkshopFilters;
+	let result: WorkshopsResult;
+	if (hasAnyParams) {
+		filters = parseFilters(url.searchParams, []);
+		[clustersResp, result] = await Promise.all([loadClusters(), fetchResult(filters)]);
+	} else {
+		clustersResp = await loadClusters();
+		filters = parseFilters(url.searchParams, clustersResp.default_clusters);
+		result = await fetchResult(filters);
+	}
 
 	return {
 		clusters: clustersResp.clusters,
 		// False when the filters are just the built-in defaults (bare URL, nothing
 		// saved); those must not be saved as "last used".
 		explicit: hasAnyParams,
-		filters: parseFilters(url.searchParams, clustersResp.default_clusters)
+		filters,
+		...result
 	};
 };
