@@ -63,17 +63,17 @@
 
 	let selectedClusters = $state<string[]>(untrack(() => pageData.filters.selectedClusters));
 	let whiteGlove = $state(untrack(() => pageData.filters.whiteGlove));
-	let multiAssetOnly = $state(untrack(() => pageData.filters.multiAssetOnly ?? false));
+	let multiAssetOnly = $state(untrack(() => pageData.filters.multiAssetOnly));
 	let provisionType = $state<ProvisionTypeFilter>(untrack(() => pageData.filters.provisionType));
 	let selectedEnvironments = $state<EnvironmentType[]>(
-		untrack(() => pageData.filters.selectedEnvironments ?? [])
+		untrack(() => pageData.filters.selectedEnvironments)
 	);
 	let selectedStatuses = $state<WorkshopStatus[]>(untrack(() => pageData.filters.selectedStatuses));
 	let hasFailures = $state(untrack(() => pageData.filters.hasFailures));
 	let timeWindow = $state<TimeWindowFilter>(untrack(() => pageData.filters.timeWindow));
 	let minSize = $state(untrack(() => pageData.filters.minSize));
 	let maxSize = $state(untrack(() => pageData.filters.maxSize));
-	let search = $state(untrack(() => pageData.filters.search ?? ''));
+	let search = $state(untrack(() => pageData.filters.search));
 
 	// `$state()` only captures its initial value. SvelteKit reuses this same
 	// component instance across same-route navigations (e.g. clicking the
@@ -118,15 +118,15 @@
 		const f = pageData.filters;
 		selectedClusters = f.selectedClusters;
 		whiteGlove = f.whiteGlove;
-		multiAssetOnly = f.multiAssetOnly ?? false;
+		multiAssetOnly = f.multiAssetOnly;
 		provisionType = f.provisionType;
-		selectedEnvironments = f.selectedEnvironments ?? [];
+		selectedEnvironments = f.selectedEnvironments;
 		selectedStatuses = f.selectedStatuses;
 		hasFailures = f.hasFailures;
 		timeWindow = f.timeWindow;
 		minSize = f.minSize;
 		maxSize = f.maxSize;
-		search = f.search ?? '';
+		search = f.search;
 
 		const key = serverFilterKey(f);
 		if (loadedFilterKey !== null && key !== loadedFilterKey) {
@@ -143,7 +143,7 @@
 	$effect(() => {
 		if (!pageData.explicit) return;
 		const f = pageData.filters;
-		saveFilterQuery(buildFilterQuery({ ...f, multiAssetOnly: f.multiAssetOnly ?? false }));
+		saveFilterQuery(buildFilterQuery(f));
 	});
 
 	// Go back to the built-in default view. "Clear all" can't do this: it means
