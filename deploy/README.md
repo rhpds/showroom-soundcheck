@@ -102,6 +102,8 @@ Shared by the backend and both workers:
 |---------------------------|---------|----------------------------------------------|
 | REDIS_URL                 | redis://redis:6379 | Redis connection URL (SAQ queue broker) |
 | CHECK_CONCURRENCY         | 20      | Concurrent health checks per check-worker    |
+| STALE_SESSION_IDLE_MINUTES | 10     | Sweep fails active sessions after this long with no check progress anywhere |
+| STALE_SESSION_MAX_MINUTES | 60      | Sweep fails any active session older than this, regardless of progress |
 | ORCHESTRATION_CONCURRENCY | 10      | Concurrent orchestration tasks per worker    |
 | VERIFY_SSL                | false   | Verify SSL certificates during checks        |
 | ALLOWED_URL_PATTERNS      |         | Comma-separated URL patterns to allow        |
@@ -422,8 +424,8 @@ warrant different responses:
 | `null` | not finished yet (`terminal` is `false`) | keep polling |
 
 Treating `timed_out` as a hard failure is the common mistake: the run was
-abandoned server-side after 10 minutes and proves nothing about the
-showrooms. `not_ready` only arises from the GUID/workshop/pool resolution
+abandoned server-side (no check progress for 10 minutes, or older than 60) and
+proves nothing about the showrooms. `not_ready` only arises from the GUID/workshop/pool resolution
 path -- URL-only sessions never produce it.
 
 **Use polling, not SSE.** `/api/sessions/{id}/stream` works through the

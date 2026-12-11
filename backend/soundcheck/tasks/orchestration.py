@@ -105,9 +105,12 @@ async def sync_metadata(ctx: TaskContext, *, group_id: str) -> None:
 
 
 async def sweep_stale_sessions(ctx: TaskContext) -> None:
-    """Periodically mark sessions stuck in 'queued' or 'running' as failed and
-    finalize orphaned group runs. Runs every 5 minutes on the orchestration worker."""
-    count = await cleanup_stale_sessions(ctx["session_factory"], max_age_minutes=10)
+    """Periodically mark abandoned 'queued' or 'running' sessions as failed and
+    finalize orphaned group runs. Runs every 5 minutes on the orchestration worker.
+
+    Limits come from STALE_SESSION_IDLE_MINUTES / STALE_SESSION_MAX_MINUTES; the
+    rule itself is session_service.is_session_stale."""
+    count = await cleanup_stale_sessions(ctx["session_factory"])
     if count:
         logger.info("Sweep: cleaned up %d stale session(s)", count)
 

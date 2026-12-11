@@ -102,7 +102,7 @@ Sessions support clone (re-run with same inputs), pin/unpin, and delete. Live re
 
 A result's `detail` (tabs, content pages, qa-automation log) is by far the largest part of a session. `GET /api/sessions/{id}` includes it by default, so existing API consumers are unaffected; pass `?include_detail=false` to omit it. The UI does, and loads a target's detail only when it is opened, from `GET /api/sessions/{id}/targets/{target_id}/results`. The live stream (`/api/sessions/{id}/stream`) never carries `detail`. By default it sends the whole session on every event; the UI opens it with `?mode=delta`, which sends one snapshot and then only the targets that changed (`"partial": true`), coalescing bursts to at most four events a second. Measured on a 200-target run: 39.7 MB over the stream in default mode versus 0.65 MB in delta mode. JSON responses over 1 KB are gzip-compressed; event streams are not.
 
-Stale sessions (stuck in `queued` or `running` for more than 10 minutes) are automatically cleaned up on startup and periodically by the sweep cron task.
+Abandoned sessions are cleaned up on startup and every 5 minutes by the sweep cron task, and marked `failed` with reason `timed_out`. A `queued` or `running` session counts as abandoned when **no check has started or finished across any active session for `STALE_SESSION_IDLE_MINUTES`** (default 10), or when it is **older than `STALE_SESSION_MAX_MINUTES`** (default 60) regardless. A long group run whose workers are still making progress is therefore left alone, however long it takes. Restarting the API does not fail a healthy run for the same reason.
 
 ### Workshops Dashboard
 
@@ -188,6 +188,8 @@ npm run dev
 | `ENABLE_DOCS` | `true` | Whether to expose `/docs`, `/redoc`, and `/openapi.json` |
 | `MAX_SSE_CONNECTIONS` | `200` | Max concurrent SSE connections (session/group streams, including the list-page status streams, which take one slot per open list page rather than per row); additional connections receive `503` |
 | `QA_HEALTHCHECK_TIMEOUT` | `90` | Max seconds to wait for a showroom's qa-automation healthcheck stream to finish (see [QA Automation Healthcheck](#qa-automation-healthcheck) below) |
+| `STALE_SESSION_IDLE_MINUTES` | `10` | The sweep fails active sessions when no target has started or finished across all active sessions for this long. Raised to 6 if set lower: a `check_target` job can run 300 s, so a shorter limit would sweep busy workers |
+| `STALE_SESSION_MAX_MINUTES` | `60` | Ceiling: the sweep fails any active session older than this, even while other work keeps the workers busy (covers a lost job). Raised to the idle value if set lower. A window of many broken showrooms is slow, since each failing QA healthcheck holds a worker slot for up to `QA_HEALTHCHECK_TIMEOUT`; size this for `targets x timeout / CHECK_CONCURRENCY` |
 
 #### Babylon
 

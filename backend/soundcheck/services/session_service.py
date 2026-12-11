@@ -9,13 +9,14 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 from sqlmodel import col, select
 
+from ..config import STALE_SESSION_IDLE_MINUTES, STALE_SESSION_MAX_MINUTES
 from ..models import CheckResult, CheckSession, GroupRun, SessionGroup, SessionTarget
 from ..utils import escape_like, make_display_label, utc_now
 from . import babylon_client
@@ -1123,22 +1124,99 @@ async def delete_group(db: AsyncSession, group_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def is_session_stale(
+    *,
+    created_at: datetime,
+    latest_activity: datetime | None,
+    now: datetime,
+    idle: timedelta,
+    max_age: timedelta,
+) -> bool:
+    """Decide whether an active (queued/running) session has been abandoned.
+
+    A session is stale when **either**:
+
+    * it is older than ``max_age``, whatever else is happening. This is the
+      ceiling for a job that was lost while an unrelated run keeps the workers
+      busy, which the idle rule below cannot see; or
+    * nothing has started or finished across *all* active sessions for ``idle``
+      (``latest_activity`` is that newest event; it is the same value for every
+      session in one sweep). Session age alone is deliberately not enough: all
+      sessions in a group run are created together, so a session that is
+      healthy but still waiting behind a long queue is older than any age limit
+      while workers are visibly making progress on its siblings.
+
+    ``created_at`` also bounds the idle check from below, so a session created
+    a moment ago is not swept because *older* work went quiet.
+
+    Pure so the rule is testable without a DB (see ``test_stale_session_sweep.py``).
+    """
+    if now - created_at > max_age:
+        return True
+    last_sign_of_life = created_at if latest_activity is None else max(created_at, latest_activity)
+    return now - last_sign_of_life > idle
+
+
+async def _latest_target_activity(db: AsyncSession) -> datetime | None:
+    """Newest target start or finish across sessions that are still active.
+
+    Bounded to active sessions through the subquery, so the scan does not grow
+    with the history table. ``GREATEST`` ignores NULLs, so a target that has
+    started but not finished still counts.
+    """
+    active_session_ids = select(CheckSession.session_id).where(col(CheckSession.status).in_(("queued", "running")))
+    result = await db.execute(
+        select(func.max(func.greatest(SessionTarget.check_started_at, SessionTarget.check_completed_at))).where(
+            col(SessionTarget.session_id).in_(active_session_ids)
+        )
+    )
+    return result.scalar()
+
+
 async def cleanup_stale_sessions(
     session_factory: async_sessionmaker,
-    max_age_minutes: int = 10,
+    idle_minutes: int = STALE_SESSION_IDLE_MINUTES,
+    max_minutes: int = STALE_SESSION_MAX_MINUTES,
 ) -> int:
-    """Mark sessions stuck in 'queued' or 'running' for longer than max_age_minutes as failed.
+    """Mark abandoned 'queued' or 'running' sessions as failed / timed_out.
 
     Called at startup and periodically via SAQ cron to recover from unclean
-    shutdowns where workers were killed before finalizing session status.
+    shutdowns where workers were killed before finalizing session status. The
+    same rule applies on both paths (see ``is_session_stale``): a restart of
+    the API while workers are making progress must not kill a healthy run.
     Also finalizes any group runs whose sessions are all now terminal.
     """
-    cutoff = utc_now() - timedelta(minutes=max_age_minutes)
+    now = utc_now()
     async with session_factory() as db:
+        active = (
+            await db.execute(
+                select(CheckSession.session_id, CheckSession.created_at).where(
+                    col(CheckSession.status).in_(("queued", "running"))
+                )
+            )
+        ).all()
+        if not active:
+            return 0
+
+        latest_activity = await _latest_target_activity(db)
+        idle = timedelta(minutes=idle_minutes)
+        max_age = timedelta(minutes=max_minutes)
+        stale_ids = [
+            sid
+            for sid, created_at in active
+            if is_session_stale(
+                created_at=created_at, latest_activity=latest_activity, now=now, idle=idle, max_age=max_age
+            )
+        ]
+        if not stale_ids:
+            return 0
+
+        # Re-check the status under the row lock: a session can finish between
+        # the read above and here, and a finished session must not be rewritten.
         result = await db.execute(
             select(CheckSession)
+            .where(col(CheckSession.session_id).in_(stale_ids))
             .where(col(CheckSession.status).in_(("queued", "running")))
-            .where(CheckSession.created_at < cutoff)
             .with_for_update(skip_locked=True)
         )
         stale = list(result.scalars().all())
@@ -1152,7 +1230,12 @@ async def cleanup_stale_sessions(
             db.add(cs)
         if stale:
             await db.commit()
-            logger.warning("Cleaned up %d stale queued/running session(s)", len(stale))
+            logger.warning(
+                "Cleaned up %d stale queued/running session(s) (idle>%dm across active sessions, or older than %dm)",
+                len(stale),
+                idle_minutes,
+                max_minutes,
+            )
 
         stale_sids = [cs.session_id for cs in stale]
         if stale_sids:
