@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { replaceState } from '$app/navigation';
-	import { page } from '$app/state';
-	import { listWorkshops } from '$lib/api';
+	import { goto, invalidate } from '$app/navigation';
+	import { navigating, page } from '$app/state';
 	import type { WorkshopDashboardItem, WorkshopListResponse, WorkshopStatus } from '$lib/types';
 	import { createCheckStatusManager } from '$lib/checkStatuses.svelte';
 	import {
@@ -18,6 +17,8 @@
 	import WorkshopTimeline from '$lib/components/WorkshopTimeline.svelte';
 	import WorkshopSummaryCards from '$lib/components/WorkshopSummaryCards.svelte';
 	import WorkshopFilterBar from '$lib/components/WorkshopFilterBar.svelte';
+	import { buildFilterQuery, clearSavedFilterQuery, saveFilterQuery } from '$lib/workshopFilters';
+	import { WORKSHOPS_DEPENDENCY, workshopFetcher } from '$lib/workshopData';
 
 	let { data: pageData } = $props();
 
@@ -39,15 +40,17 @@
 		fetched_at: ''
 	};
 
-	let refreshedData = $state.raw<WorkshopListResponse | null>(
-		untrack(() => pageData.initialWorkshops)
-	);
-	let data = $derived(refreshedData ?? emptyWorkshops);
+	// The list comes from `load()` (see +page.ts); a failed fetch arrives as
+	// `workshopsError` with no data.
+	let data = $derived(pageData.workshops ?? emptyWorkshops);
 	let clusters = $derived(pageData.clusters);
-	let initialLoading = $state(untrack(() => !pageData.initialWorkshops));
-	let refreshing = $state(false);
-	let error = $state('');
-	let workshopAbort: AbortController | null = null;
+	// Errors from user actions (e.g. starting a check), as opposed to loading.
+	let actionError = $state('');
+	let error = $derived(actionError || pageData.workshopsError);
+	// True while a manual/timer refresh is in flight. Navigations (filter changes,
+	// Back/Forward) are covered by `navigating`; `invalidate()` isn't a navigation.
+	let invalidating = $state(false);
+	let refreshing = $derived(invalidating || navigating.to !== null);
 
 	// Track which MultiWorkshops are expanded
 	let expandedMultiWorkshops = $state(new Set<string>());
@@ -62,42 +65,60 @@
 		expandedMultiWorkshops = next;
 	}
 
-	let selectedClusters = $state<string[]>(untrack(() => pageData.filters.selectedClusters));
-	let whiteGlove = $state(untrack(() => pageData.filters.whiteGlove));
-	let multiAssetOnly = $state(untrack(() => pageData.filters.multiAssetOnly ?? false));
-	let provisionType = $state<ProvisionTypeFilter>(untrack(() => pageData.filters.provisionType));
-	let selectedEnvironments = $state<EnvironmentType[]>(
-		untrack(() => pageData.filters.selectedEnvironments ?? [])
-	);
-	let selectedStatuses = $state<WorkshopStatus[]>(untrack(() => pageData.filters.selectedStatuses));
-	let hasFailures = $state(untrack(() => pageData.filters.hasFailures));
-	let timeWindow = $state<TimeWindowFilter>(untrack(() => pageData.filters.timeWindow));
-	let minSize = $state(untrack(() => pageData.filters.minSize));
-	let maxSize = $state(untrack(() => pageData.filters.maxSize));
-	let search = $state(untrack(() => pageData.filters.search ?? ''));
+	// The URL is the source of truth: `load()` parses it into `pageData.filters`,
+	// and these follow it. SvelteKit reuses this component across same-route
+	// navigations (Back/Forward, the sidebar link), so they must be derived, not
+	// copied once. They are deriveds the filter bar can still assign to (via
+	// `bind:`): the edit shows immediately and is replaced by the URL's value once
+	// the navigation that `handleFilterChange` starts has loaded.
+	let selectedClusters = $derived(pageData.filters.selectedClusters);
+	let whiteGlove = $derived(pageData.filters.whiteGlove);
+	let multiAssetOnly = $derived(pageData.filters.multiAssetOnly);
+	let provisionType = $derived<ProvisionTypeFilter>(pageData.filters.provisionType);
+	let selectedEnvironments = $derived<EnvironmentType[]>(pageData.filters.selectedEnvironments);
+	let selectedStatuses = $derived<WorkshopStatus[]>(pageData.filters.selectedStatuses);
+	let hasFailures = $derived(pageData.filters.hasFailures);
+	let timeWindow = $derived<TimeWindowFilter>(pageData.filters.timeWindow);
+	let minSize = $derived(pageData.filters.minSize);
+	let maxSize = $derived(pageData.filters.maxSize);
+	let search = $derived(pageData.filters.search);
 
-	// `$state()` only captures its initial value. SvelteKit reuses this same
-	// component instance across same-route navigations (e.g. clicking the
-	// "Workshops" nav link while already on /workshops with active filters),
-	// which reruns `load()` and produces a fresh `pageData.filters` without
-	// otherwise updating these locals. The `untrack` wrappers above state that
-	// these are intentional one-time reads of the initial props (not missing
-	// dependencies); the effect below re-syncs them whenever `pageData`
-	// actually changes so the filter bar never shows stale selections.
+	// A new list (not the same one reused for a client-only filter change) is a
+	// fresh load: reset the action error and re-read the workshops' check status.
+	let workshops = $derived(pageData.workshops);
 	$effect(() => {
-		const f = pageData.filters;
-		selectedClusters = f.selectedClusters;
-		whiteGlove = f.whiteGlove;
-		multiAssetOnly = f.multiAssetOnly ?? false;
-		provisionType = f.provisionType;
-		selectedEnvironments = f.selectedEnvironments ?? [];
-		selectedStatuses = f.selectedStatuses;
-		hasFailures = f.hasFailures;
-		timeWindow = f.timeWindow;
-		minSize = f.minSize;
-		maxSize = f.maxSize;
-		search = f.search ?? '';
+		void workshops;
+		untrack(() => {
+			actionError = '';
+			lastLoadAt = Date.now();
+			checks.load();
+		});
 	});
+
+	// Remember the last explicit filter set so a bare /workshops visit (sidebar
+	// link) can restore it; see `load()` in +page.ts. Saved from `pageData`, not
+	// the local state, so it covers user edits, shared links and back/forward
+	// alike. `explicit` is false for the untouched built-in defaults, which are
+	// not saved (see `load()`).
+	$effect(() => {
+		if (!pageData.explicit) return;
+		saveFilterQuery(buildFilterQuery(pageData.filters));
+	});
+
+	// The one place that navigates to a filter URL. Keeps the user's scroll position
+	// and focus (they are typing in or clicking the filter bar). These are the
+	// SvelteKit 2 option names; SvelteKit 3 renamed them to `replace` and
+	// `reset: false`, so update here only when upgrading.
+	function navigateTo(href: string, opts: { replace: boolean }) {
+		void goto(href, { replaceState: opts.replace, noScroll: true, keepFocus: true });
+	}
+
+	// Go back to the built-in default view. "Clear all" can't do this: it means
+	// *no* filters, which is a different (and now persisted) state.
+	function resetToDefaults() {
+		clearSavedFilterQuery();
+		navigateTo(page.url.pathname, { replace: false });
+	}
 
 	function matchesEnvironment(item: WorkshopDashboardItem): boolean {
 		if (selectedEnvironments.length === 0) return true;
@@ -177,61 +198,40 @@
 	const REFRESH_INTERVAL_MS = 60_000;
 	let lastLoadAt = Date.now();
 
-	async function loadData(opts: { showSkeleton?: boolean } = {}) {
-		lastLoadAt = Date.now();
-		workshopAbort?.abort();
-		workshopAbort = new AbortController();
-		const signal = workshopAbort.signal;
-		if (opts.showSkeleton) {
-			initialLoading = true;
-		} else {
-			refreshing = true;
-		}
-		error = '';
+	// Refetch the list (timer, Refresh button). Filter changes and Back/Forward
+	// don't come through here: they navigate, which reruns `load()` itself.
+	async function refresh() {
+		invalidating = true;
 		try {
-			const timeRange = getTimeRange(timeWindow);
-			refreshedData = await listWorkshops(
-				{
-					cluster: selectedClusters.length > 0 ? selectedClusters : undefined,
-					status: selectedStatuses.length > 0 ? selectedStatuses : undefined,
-					white_glove: whiteGlove ? 'true' : undefined,
-					provision_type: provisionType !== 'all' ? provisionType : undefined,
-					has_failures: hasFailures || undefined,
-					search: search || undefined,
-					limit: 500,
-					...timeRange
-				},
-				{ signal }
-			);
-		} catch (e: unknown) {
-			if (e instanceof DOMException && e.name === 'AbortError') return;
-			error = e instanceof Error ? e.message : 'Failed to load workshops';
+			// Otherwise the fetcher would hand back the list it already has.
+			workshopFetcher.invalidate();
+			await invalidate(WORKSHOPS_DEPENDENCY);
+		} finally {
+			invalidating = false;
 		}
-		initialLoading = false;
-		refreshing = false;
-		checks.load();
 	}
 
 	function syncFiltersToUrl() {
-		const params = new URLSearchParams();
-		for (const c of selectedClusters) params.append('cluster', c);
-		if (whiteGlove) params.set('white_glove', 'true');
-		if (multiAssetOnly) params.set('multi_asset', 'true');
-		if (provisionType !== 'all') params.set('provision_type', provisionType);
-		for (const e of selectedEnvironments) params.append('environment', e);
-		for (const s of selectedStatuses) params.append('status', s);
-		if (hasFailures) params.set('has_failures', 'true');
-		if (minSize > WORKSHOP_SIZE_MIN) params.set('size_min', String(minSize));
-		if (maxSize < WORKSHOP_SIZE_MAX) params.set('size_max', String(maxSize));
-		if (search) params.set('search', search);
-		params.set('time', timeWindow);
-		const qs = params.toString();
-		replaceState(`${page.url.pathname}${qs ? `?${qs}` : ''}`, {});
+		const qs = buildFilterQuery({
+			selectedClusters,
+			whiteGlove,
+			multiAssetOnly,
+			provisionType,
+			selectedEnvironments,
+			selectedStatuses,
+			hasFailures,
+			minSize,
+			maxSize,
+			search,
+			timeWindow
+		});
+		navigateTo(`${page.url.pathname}?${qs}`, { replace: true });
 	}
 
+	// A filter change is a navigation: `load()` reruns for the new URL and
+	// refetches only if a server-applied filter changed (see workshopFetch.ts).
 	function handleFilterChange() {
 		syncFiltersToUrl();
-		loadData();
 	}
 
 	function formatFetchedAt(iso: string): string {
@@ -268,26 +268,21 @@
 
 	async function runCheck(workshopId: string, cluster: string, displayName: string) {
 		const err = await checks.run(workshopId, cluster, displayName);
-		if (err) error = err;
+		if (err) actionError = err;
 	}
 
 	onMount(() => {
-		if (!pageData.initialWorkshops) {
-			loadData({ showSkeleton: true });
-		} else {
-			checks.load();
-		}
 		// Each refresh is a live Kubernetes read, so don't spend one on a tab nobody
 		// is looking at; catch up as soon as it becomes visible again.
 		const refreshInterval = setInterval(() => {
-			if (!error && !document.hidden) loadData();
+			if (!error && !document.hidden) void refresh();
 		}, REFRESH_INTERVAL_MS);
 		function onVisibilityChange() {
-			if (!document.hidden && !error && Date.now() - lastLoadAt >= REFRESH_INTERVAL_MS) loadData();
+			if (!document.hidden && !error && Date.now() - lastLoadAt >= REFRESH_INTERVAL_MS)
+				void refresh();
 		}
 		document.addEventListener('visibilitychange', onVisibilityChange);
 		return () => {
-			workshopAbort?.abort();
 			clearInterval(refreshInterval);
 			document.removeEventListener('visibilitychange', onVisibilityChange);
 			checks.destroy();
@@ -307,7 +302,7 @@
 			class="pf-v6-c-button pf-m-plain"
 			aria-label="Refresh"
 			title="Refresh"
-			onclick={() => loadData()}
+			onclick={() => void refresh()}
 			disabled={refreshing}
 		>
 			<svg
@@ -342,17 +337,11 @@
 	bind:maxSize
 	bind:search
 	onchange={handleFilterChange}
+	onreset={pageData.explicit ? resetToDefaults : undefined}
 />
 
 <!-- Content -->
-{#if initialLoading}
-	<div class="timeline-skeleton">
-		<div class="timeline-skeleton__bar"></div>
-		<div class="timeline-skeleton__bar timeline-skeleton__bar--short"></div>
-		<div class="timeline-skeleton__bar"></div>
-		<div class="timeline-skeleton__bar timeline-skeleton__bar--short"></div>
-	</div>
-{:else if error}
+{#if error}
 	<div class="pf-v6-c-alert pf-m-danger pf-m-inline" role="alert">
 		<div class="pf-v6-c-alert__icon">
 			<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
@@ -455,36 +444,5 @@
 
 	.pf-v6-c-empty-state__body {
 		margin-bottom: var(--pf-t--global--spacer--md, 16px);
-	}
-
-	.timeline-skeleton {
-		display: flex;
-		flex-direction: column;
-		gap: 12px;
-		padding: 32px;
-		border: 1px solid var(--pf-t--global--border--color--default, #d2d2d2);
-		border-radius: 8px;
-		background: var(--pf-t--global--background--color--primary--default, #fff);
-	}
-
-	.timeline-skeleton__bar {
-		height: 36px;
-		border-radius: 6px;
-		background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
-		background-size: 200% 100%;
-		animation: shimmer 1.5s infinite;
-	}
-
-	.timeline-skeleton__bar--short {
-		width: 70%;
-	}
-
-	@keyframes shimmer {
-		0% {
-			background-position: 200% 0;
-		}
-		100% {
-			background-position: -200% 0;
-		}
 	}
 </style>

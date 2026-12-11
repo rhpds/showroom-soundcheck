@@ -1,20 +1,15 @@
+import { redirect } from '@sveltejs/kit';
 import type { PageLoad } from './$types';
-import { getClusters, listWorkshops } from '$lib/api';
-import type { WorkshopListResponse, WorkshopStatus } from '$lib/types';
+import { getClusters } from '$lib/api';
+import type { WorkshopListResponse } from '$lib/types';
 import {
-	VALID_PROVISION_TYPES,
-	VALID_TIME_WINDOWS,
-	ENVIRONMENT_VALUES,
-	ALL_WORKSHOP_STATUSES,
-	DEFAULT_WORKSHOP_STATUSES,
-	WORKSHOP_SIZE_STEPS,
-	WORKSHOP_SIZE_MIN,
-	WORKSHOP_SIZE_MAX,
-	getTimeRange,
-	type ProvisionTypeFilter,
-	type TimeWindowFilter,
-	type EnvironmentType
-} from '$lib/utils';
+	buildFilterQuery,
+	defaultFilters,
+	loadSavedFilterQuery,
+	parseFilters,
+	pruneUnknownClusters
+} from '$lib/workshopFilters';
+import { WORKSHOPS_DEPENDENCY, workshopFetcher } from '$lib/workshopData';
 
 type ClustersResponse = Awaited<ReturnType<typeof getClusters>>;
 
@@ -32,112 +27,60 @@ function loadClusters(): Promise<ClustersResponse> {
 	return clustersPromise;
 }
 
-function parseSizeParam(raw: string | null, fallback: number): number {
-	if (raw === null) return fallback;
-	const parsed = Number(raw);
-	return (WORKSHOP_SIZE_STEPS as readonly number[]).includes(parsed) ? parsed : fallback;
-}
+type WorkshopsResult =
+	| { workshops: WorkshopListResponse; workshopsError: '' }
+	| { workshops: null; workshopsError: string };
 
-export const load: PageLoad = async ({ url }) => {
+export const load: PageLoad = async ({ url, depends }) => {
+	// The page refreshes the list (timer, Refresh button) with
+	// `invalidate(WORKSHOPS_DEPENDENCY)`, which reruns only this load.
+	depends(WORKSHOPS_DEPENDENCY);
+
 	const hasAnyParams = url.searchParams.toString().length > 0;
 
-	const rawClusters = url.searchParams.getAll('cluster');
-	const whiteGlove = url.searchParams.get('white_glove') === 'true';
-	const multiAssetOnly = url.searchParams.get('multi_asset') === 'true';
-
-	const rawProvType = url.searchParams.get('provision_type') || 'all';
-	const provisionType: ProvisionTypeFilter = VALID_PROVISION_TYPES.includes(
-		rawProvType as ProvisionTypeFilter
-	)
-		? (rawProvType as ProvisionTypeFilter)
-		: 'all';
-
-	const rawEnvironments = url.searchParams.getAll('environment');
-	const selectedEnvironments: EnvironmentType[] =
-		rawEnvironments.length > 0
-			? rawEnvironments.filter((e): e is EnvironmentType =>
-					ENVIRONMENT_VALUES.includes(e as EnvironmentType)
-				)
-			: hasAnyParams
-				? []
-				: (['prod', 'event'] as EnvironmentType[]);
-
-	const rawStatuses = url.searchParams.getAll('status');
-	const selectedStatuses =
-		rawStatuses.length > 0
-			? rawStatuses.filter((s): s is WorkshopStatus =>
-					ALL_WORKSHOP_STATUSES.includes(s as WorkshopStatus)
-				)
-			: hasAnyParams
-				? []
-				: [...DEFAULT_WORKSHOP_STATUSES];
-
-	const hasFailures = url.searchParams.get('has_failures') === 'true';
-
-	const search = url.searchParams.get('search') ?? '';
-
-	let minSize = parseSizeParam(url.searchParams.get('size_min'), WORKSHOP_SIZE_MIN);
-	let maxSize = parseSizeParam(url.searchParams.get('size_max'), WORKSHOP_SIZE_MAX);
-	if (minSize > maxSize) {
-		[minSize, maxSize] = [maxSize, minSize];
+	// A bare /workshops always redirects, so the URL is the single source of
+	// truth: shareable, and Back works. Explicit URLs are never overridden.
+	//   precedence: URL params > last-used filters > built-in defaults
+	// The sidebar link restores the last explicit filter set; with nothing saved
+	// the built-in defaults are written into the URL, so a link copied from the
+	// default view shows the same thing to everyone. `ssr` is off, so
+	// localStorage is always available here.
+	if (!hasAnyParams) {
+		const clustersResp = await loadClusters();
+		const saved = loadSavedFilterQuery();
+		const query = saved
+			? pruneUnknownClusters(saved, clustersResp.clusters)
+			: buildFilterQuery(defaultFilters(clustersResp.default_clusters));
+		redirect(307, `${url.pathname}?${query}${url.hash}`);
 	}
 
-	const rawTime = url.searchParams.get('time') || (hasAnyParams ? 'all' : '24h');
-	const timeWindow: TimeWindowFilter = VALID_TIME_WINDOWS.includes(rawTime as TimeWindowFilter)
-		? (rawTime as TimeWindowFilter)
-		: '24h';
+	// With params in the URL the request doesn't depend on the cluster list, so
+	// the two run concurrently.
+	const filters = parseFilters(url.searchParams, []);
+	const [clustersResp, result] = await Promise.all([
+		loadClusters(),
+		workshopFetcher.fetch(filters).then(
+			(workshops): WorkshopsResult => ({ workshops, workshopsError: '' }),
+			(e: unknown): WorkshopsResult => ({
+				workshops: null,
+				workshopsError: e instanceof Error ? e.message : 'Failed to load workshops'
+			})
+		)
+	]);
 
-	const timeRange = getTimeRange(timeWindow);
-	const paramsFor = (selectedClusters: string[]) => ({
-		cluster: selectedClusters.length > 0 ? selectedClusters : undefined,
-		status: selectedStatuses.length > 0 ? selectedStatuses : undefined,
-		white_glove: whiteGlove ? ('true' as const) : undefined,
-		provision_type:
-			provisionType !== 'all' ? (provisionType as 'self_service' | 'demo_team') : undefined,
-		has_failures: hasFailures || undefined,
-		search: search || undefined,
-		limit: 500,
-		...timeRange
-	});
-	const fetchWorkshops = (selectedClusters: string[]) =>
-		listWorkshops(paramsFor(selectedClusters)).catch((): WorkshopListResponse | null => null);
-
-	// The cluster filter is the only default that comes from the server
-	// (environment and status defaults are static). It is needed to build the
-	// request only when the URL has no params at all (an explicit `cluster`
-	// implies params). In every other case the workshops request doesn't depend
-	// on the cluster list, so the two run concurrently instead of costing two
-	// sequential round trips.
-	let clustersResp: ClustersResponse;
-	let selectedClusters: string[];
-	let workshopsResult: WorkshopListResponse | null;
-	if (hasAnyParams) {
-		selectedClusters = rawClusters;
-		[clustersResp, workshopsResult] = await Promise.all([
-			loadClusters(),
-			fetchWorkshops(selectedClusters)
-		]);
-	} else {
-		clustersResp = await loadClusters();
-		selectedClusters = clustersResp.default_clusters;
-		workshopsResult = await fetchWorkshops(selectedClusters);
-	}
+	// Whether these filters should be remembered as "last used". The built-in
+	// defaults must not be, unless something else is already remembered: saving
+	// them would freeze today's server-provided default clusters into the user's
+	// preferences, but a user who opens a default-looking link while a different
+	// set is saved expects the link to win.
+	const isDefaultView =
+		buildFilterQuery(filters) === buildFilterQuery(defaultFilters(clustersResp.default_clusters));
+	const explicit = !isDefaultView || loadSavedFilterQuery() !== null;
 
 	return {
 		clusters: clustersResp.clusters,
-		initialWorkshops: workshopsResult,
-		filters: {
-			selectedClusters,
-			whiteGlove,
-			multiAssetOnly,
-			provisionType,
-			selectedEnvironments,
-			selectedStatuses,
-			hasFailures,
-			timeWindow,
-			minSize,
-			maxSize,
-			search
-		}
+		explicit,
+		filters,
+		...result
 	};
 };

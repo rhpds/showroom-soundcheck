@@ -108,6 +108,12 @@ Stale sessions (stuck in `queued` or `running` for more than 10 minutes) are aut
 
 At `/workshops`, view a real-time timeline of Workshop, SelfPacedLab, and MultiWorkshop custom resources across every configured Babylon cluster — independent of soundcheck's own sessions/groups. Filter by cluster, status, provision type, environment, white-glove flag, presence of provisioning failures, time window, and workshop size (seat count). Multi-workshop events group their child workshops/selfpacedlabs, expandable/collapsible in the timeline.
 
+#### Filter persistence
+
+The filter set lives in the URL (so it's shareable and Back/Forward work) and the last explicit set is also remembered in the browser's `localStorage`. A bare `/workshops` — e.g. via the sidebar — always redirects to a URL that spells the filters out: the remembered set if there is one, otherwise the built-in defaults. So a copied link always shows exactly what the sender saw, and opening one replaces your remembered set. Precedence is **URL params → last-used filters → built-in defaults**. **Clear all** means *no* filters and is itself remembered; **Reset to defaults** (shown only when something other than the untouched defaults is in effect) forgets the remembered set and returns to the built-in default view (prod/event, attention-needing statuses, last 24h, default clusters). The untouched defaults are deliberately not remembered, so changing the server's default clusters still reaches users who never customized. Saved clusters that are no longer configured are dropped on restore.
+
+The workshop list is fetched by the route's `load()` (concurrently with the cluster list), so it arrives with the navigation. Changing only a client-side filter (environment, size, multi-asset) reuses the last result instead of making another live Kubernetes read; the 60 s auto-refresh and the Refresh button always refetch.
+
 #### Terminating workshops
 
 Babylon CRDs carry a `demo.redhat.com/reporting` finalizer. When the reporting operator/API behind it is unhealthy, deletion never completes: the object gets a `metadata.deletionTimestamp` but is never removed from the cluster, and can sit that way for weeks. Soundcheck reports these as a distinct **terminating** status instead of letting their stale provision counts flow through normal status derivation (which made them look like live workshops that "wouldn't go away").
@@ -240,6 +246,9 @@ frontend/src/                   # SvelteKit SPA + PatternFly 6
     ├── api.ts                  # Typed API client
     ├── types.ts                # TypeScript types
     ├── utils.ts                # Relative time formatting + workshop filter helpers
+    ├── workshopFilters.ts      # Workshop filter parsing/query building + localStorage persistence
+    ├── workshopFetch.ts        # Turns server-side workshop filters into the list request; reuses a recent result
+    ├── workshopData.ts         # The shared fetcher instance + `invalidate()` key used by /workshops
     ├── checkStatuses.svelte.ts # Runes-based per-workshop check status tracking (SSE)
     ├── listStatuses.svelte.ts  # Runes-based live row status for the sessions/groups lists (one multiplexed SSE connection)
     ├── sessionMerge.ts         # Pure functions that apply a session stream event (snapshot or `partial` delta) to the loaded session

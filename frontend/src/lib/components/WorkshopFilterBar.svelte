@@ -26,7 +26,8 @@
 		minSize = $bindable(WORKSHOP_SIZE_MIN),
 		maxSize = $bindable(WORKSHOP_SIZE_MAX),
 		search = $bindable(''),
-		onchange
+		onchange,
+		onreset
 	}: {
 		clusters: string[];
 		selectedClusters: string[];
@@ -41,6 +42,8 @@
 		maxSize: number;
 		search: string;
 		onchange: () => void;
+		/** Return to the built-in default view (not the same as "Clear all"). */
+		onreset?: () => void;
 	} = $props();
 
 	// Whether the secondary "More filters" row is expanded. Seeded once from
@@ -399,6 +402,15 @@
 
 			{#if hasActiveFilters}
 				<button class="clear-filters-btn" onclick={clearFilters}> Clear all </button>
+			{/if}
+			{#if onreset}
+				<button
+					class="clear-filters-btn"
+					title="Restore the built-in default filters"
+					onclick={() => onreset()}
+				>
+					Reset to defaults
+				</button>
 			{/if}
 		</div>
 	</div>
