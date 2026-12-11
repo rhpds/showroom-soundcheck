@@ -17,6 +17,8 @@ _ENV_VARS = (
     "DB_POOL_RECYCLE",
     "MAX_SSE_CONNECTIONS",
     "QA_HEALTHCHECK_TIMEOUT",
+    "STALE_SESSION_IDLE_MINUTES",
+    "STALE_SESSION_MAX_MINUTES",
     "VERIFY_SSL",
     "LOG_FORMAT",
     "CORS_ORIGINS",
@@ -59,6 +61,8 @@ class TestDefaults:
         assert s.db_pool_recycle == 3600
         assert s.max_sse_connections == 200
         assert s.qa_healthcheck_timeout == 90
+        assert s.stale_session_idle_minutes == 10
+        assert s.stale_session_max_minutes == 60
         assert s.verify_ssl is True
         assert s.log_format == "text"
         assert s.cors_origins == ["http://localhost:5173"]
@@ -105,6 +109,32 @@ class TestPositiveIntFallback:
     def test_qa_healthcheck_timeout_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s = make_settings(monkeypatch, QA_HEALTHCHECK_TIMEOUT="banana")
         assert s.qa_healthcheck_timeout == 90
+
+
+class TestStaleSessionLimits:
+    def test_valid_values_passed_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="15", STALE_SESSION_MAX_MINUTES="120")
+        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (15, 120)
+
+    def test_non_numeric_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="banana", STALE_SESSION_MAX_MINUTES="")
+        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (10, 60)
+
+    @pytest.mark.parametrize("idle", ["1", "5", "0", "-3"])
+    def test_idle_below_the_job_timeout_is_raised(self, monkeypatch: pytest.MonkeyPatch, idle: str) -> None:
+        """`check_target` jobs run for up to 300 s, so a worker slot can go that
+        long between a start and a finish. An idle limit at or under that would
+        sweep a run whose workers are all busy -- the bug this setting fixes."""
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES=idle)
+        assert s.stale_session_idle_minutes == 6
+
+    def test_idle_just_above_the_job_timeout_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="6")
+        assert s.stale_session_idle_minutes == 6
+
+    def test_ceiling_below_idle_is_raised_to_idle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="20", STALE_SESSION_MAX_MINUTES="8")
+        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (20, 20)
 
 
 class TestCorsOrigins:
