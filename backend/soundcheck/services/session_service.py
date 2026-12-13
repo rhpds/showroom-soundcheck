@@ -8,14 +8,15 @@ import hashlib
 import json
 import logging
 import uuid
-from collections.abc import Sequence
-from datetime import timedelta
+from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime, timedelta
 
 from sqlalchemy import delete, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 from sqlmodel import col, select
 
+from ..config import CHECK_JOB_TIMEOUT_SECONDS, STALE_SESSION_IDLE_MINUTES, STALE_SESSION_MAX_MINUTES
 from ..models import CheckResult, CheckSession, GroupRun, SessionGroup, SessionTarget
 from ..utils import escape_like, make_display_label, utc_now
 from . import babylon_client
@@ -44,6 +45,8 @@ logger = logging.getLogger(__name__)
 # never-run group on screen would hold a stream open for nothing.
 SESSION_ACTIVE_STATUSES = frozenset({"pending", "queued", "running"})
 SESSION_TERMINAL_STATUSES = frozenset({"completed", "failed"})
+# Every status the stale sweep looks at. Sorted so the SQL is deterministic.
+_SWEEPABLE_STATUSES = tuple(sorted(SESSION_ACTIVE_STATUSES))
 GROUP_ACTIVE_STATUSES = frozenset({"running"})
 
 # Mirrors routes/workshops.py _CHECK_STATUS_QUERY — latest session containing a workshop GUID.
@@ -808,7 +811,7 @@ async def resolve_session_targets(db: AsyncSession, sid: str) -> None:
 TERMINAL_TARGET_STATUSES = frozenset({"healthy", "unhealthy", "degraded", "error"})
 
 
-def derive_session_verdict(target_statuses: list[str]) -> tuple[str, str]:
+def derive_session_verdict(target_statuses: list[str], *, timed_out: bool = False) -> tuple[str, str]:
     """Map a session's target statuses to its (status, reason) verdict.
 
     Pure and side-effect free so the verdict rules can be tested directly
@@ -820,9 +823,14 @@ def derive_session_verdict(target_statuses: list[str]) -> tuple[str, str]:
     resolve" and "nothing has been checked yet", which warrant different
     responses from a CI gate. See SessionReason in schemas.py.
 
-    Precedence when several apply: unhealthy > unresolved. A reachable but
-    broken showroom is the more actionable signal, so it wins over a target
-    that never resolved.
+    Precedence when several apply: unhealthy > timed_out > unresolved. A
+    reachable but broken showroom is the more actionable signal, so it wins
+    over a target that never resolved.
+
+    `timed_out` is passed by the sweep when a target's check job was lost: its
+    `error` status then means "no verdict was produced" rather than "did not
+    resolve", so the session is reported as retryable. It never hides a real
+    `unhealthy` result from a sibling target.
     """
     checkable = [s for s in target_statuses if s != "provisioning"]
     has_provisioning = any(s == "provisioning" for s in target_statuses)
@@ -839,6 +847,8 @@ def derive_session_verdict(target_statuses: list[str]) -> tuple[str, str]:
 
     if any(s in ("unhealthy", "degraded") for s in checkable):
         return "failed", "unhealthy"
+    if timed_out:
+        return "failed", "timed_out"
     if any(s == "error" for s in checkable):
         return "failed", "unresolved"
 
@@ -848,12 +858,17 @@ def derive_session_verdict(target_statuses: list[str]) -> tuple[str, str]:
 async def _try_finalize_session(
     session_factory: async_sessionmaker,
     session_id: str,
+    *,
+    timed_out: bool = False,
 ) -> tuple[bool, str | None, str | None, str | None]:
     """Finalize a session if all its checkable targets have reached a terminal state.
 
     Called by each check_target after it finishes.  The last target to
     complete triggers the actual finalization.  Safe to call concurrently
     — uses SELECT FOR UPDATE to prevent double-finalization.
+
+    ``timed_out`` is set only by the stale sweep after it failed targets whose
+    check job was lost (see ``derive_session_verdict``).
 
     Returns (finalized, final_status, group_run_id, group_id).
     """
@@ -879,7 +894,7 @@ async def _try_finalize_session(
         if not all(t.status in terminal for t in checkable):
             return False, None, cs.group_run_id, cs.group_id
 
-        final_status, reason = derive_session_verdict([t.status for t in targets])
+        final_status, reason = derive_session_verdict([t.status for t in targets], timed_out=timed_out)
         cs.status = final_status
         cs.reason = reason
         cs.completed_at = utc_now()
@@ -1123,22 +1138,195 @@ async def delete_group(db: AsyncSession, group_id: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def cleanup_stale_sessions(
-    session_factory: async_sessionmaker,
-    max_age_minutes: int = 10,
-) -> int:
-    """Mark sessions stuck in 'queued' or 'running' for longer than max_age_minutes as failed.
+def is_session_stale(
+    *,
+    created_at: datetime,
+    latest_activity: datetime | None,
+    now: datetime,
+    idle: timedelta,
+    max_age: timedelta,
+) -> bool:
+    """Decide whether an active (queued/running) session has been abandoned.
 
-    Called at startup and periodically via SAQ cron to recover from unclean
-    shutdowns where workers were killed before finalizing session status.
-    Also finalizes any group runs whose sessions are all now terminal.
+    A session is stale when **either**:
+
+    * it is older than ``max_age``, whatever else is happening. This is the
+      ceiling for a job that was lost while an unrelated run keeps the workers
+      busy, which the idle rule below cannot see; or
+    * nothing has started or finished across *all* active sessions for ``idle``
+      (``latest_activity`` is that newest event; it is the same value for every
+      session in one sweep). Session age alone is deliberately not enough: all
+      sessions in a group run are created together, so a session that is
+      healthy but still waiting behind a long queue is older than any age limit
+      while workers are visibly making progress on its siblings.
+
+    ``created_at`` also bounds the idle check from below, so a session created
+    a moment ago is not swept because *older* work went quiet.
+
+    Pure so the rule is testable without a DB (see ``test_stale_session_sweep.py``).
     """
-    cutoff = utc_now() - timedelta(minutes=max_age_minutes)
+    if now - created_at > max_age:
+        return True
+    last_sign_of_life = created_at if latest_activity is None else max(created_at, latest_activity)
+    return now - last_sign_of_life > idle
+
+
+async def _latest_target_activity(db: AsyncSession) -> datetime | None:
+    """Newest target start or finish across sessions that are still active.
+
+    Bounded to active sessions through the subquery, so the scan does not grow
+    with the history table. ``GREATEST`` ignores NULLs, so a target that has
+    started but not finished still counts.
+    """
+    active_session_ids = select(CheckSession.session_id).where(col(CheckSession.status).in_(_SWEEPABLE_STATUSES))
+    result = await db.execute(
+        select(func.max(func.greatest(SessionTarget.check_started_at, SessionTarget.check_completed_at))).where(
+            col(SessionTarget.session_id).in_(active_session_ids)
+        )
+    )
+    return result.scalar()
+
+
+# A job is cancelled at CHECK_JOB_TIMEOUT_SECONDS, measured from when SAQ
+# dequeued it, which is slightly before `check_started_at` is written. The
+# grace covers that gap and a busy DB, so a target is only called dead when its
+# job cannot still be running.
+DEAD_TARGET_GRACE_SECONDS = 60
+
+SweepCallback = Callable[[str, str | None], Awaitable[None]]
+
+
+async def fail_dead_targets(session_factory: async_sessionmaker, now: datetime | None = None) -> list[str]:
+    """Fail targets still 'running' long after their check job could have lived.
+
+    SAQ cancels a ``check_target`` job at ``CHECK_JOB_TIMEOUT_SECONDS``, and
+    when a worker dies mid-check its own sweep aborts the job after the same
+    limit. In neither case does our code run again, so the target would stay
+    ``running`` and hold its session open. Unlike the session-level rule this
+    is not a guess: past timeout plus grace the job is certainly gone.
+
+    One guarded UPDATE: a check that finishes in the meantime is no longer
+    ``running`` and is not matched. ``check_completed_at`` is set to when the
+    job's timeout expired, not to now, so failing a dead target does not look
+    like fresh progress to the idle rule in ``is_session_stale``.
+
+    Returns the ids of the sessions that had a target failed, for the caller to
+    finalize.
+    """
+    now = now or utc_now()
+    cutoff = now - timedelta(seconds=CHECK_JOB_TIMEOUT_SECONDS + DEAD_TARGET_GRACE_SECONDS)
+    active_session_ids = select(CheckSession.session_id).where(col(CheckSession.status).in_(_SWEEPABLE_STATUSES))
     async with session_factory() as db:
         result = await db.execute(
+            update(SessionTarget)
+            .where(
+                col(SessionTarget.status) == "running",
+                col(SessionTarget.check_started_at) < cutoff,
+                col(SessionTarget.session_id).in_(active_session_ids),
+            )
+            .values(
+                status="error",
+                error_message="Check timed out (worker did not finish within the job timeout)",
+                check_completed_at=col(SessionTarget.check_started_at) + timedelta(seconds=CHECK_JOB_TIMEOUT_SECONDS),
+            )
+            .returning(col(SessionTarget.session_id))
+            .execution_options(synchronize_session=False)
+        )
+        session_ids = sorted({row[0] for row in result.all()})
+        await db.commit()
+    if session_ids:
+        logger.warning("Failed dead running target(s) in %d session(s): %s", len(session_ids), session_ids)
+    return session_ids
+
+
+async def _settle_swept(
+    session_factory: async_sessionmaker,
+    swept: list[tuple[str, str | None, str | None]],
+    on_session_failed: SweepCallback | None,
+) -> None:
+    """Finalize the group runs of swept sessions, then tell listeners.
+
+    ``swept`` is ``(session_id, group_run_id, group_id)``. The callback is how
+    the worker publishes ``session_complete``/``group_updated`` so an open
+    stream sees the session end; the startup sweep passes none. A failing
+    callback must not undo or abort the sweep.
+    """
+    for run_id, group_id in {(run, grp) for _sid, run, grp in swept if run and grp}:
+        await _try_finalize_group_run(session_factory, run_id, group_id)
+    if on_session_failed is None:
+        return
+    for sid, _run, group_id in swept:
+        try:
+            await on_session_failed(sid, group_id)
+        except Exception:
+            logger.exception("Failed to announce swept session %s", sid)
+
+
+async def cleanup_stale_sessions(
+    session_factory: async_sessionmaker,
+    idle_minutes: int = STALE_SESSION_IDLE_MINUTES,
+    max_minutes: int = STALE_SESSION_MAX_MINUTES,
+    on_session_failed: SweepCallback | None = None,
+) -> int:
+    """Mark abandoned 'pending', 'queued' or 'running' sessions as failed / timed_out.
+
+    Called at startup and periodically via SAQ cron to recover from unclean
+    shutdowns where workers were killed before finalizing session status. The
+    same rule applies on both paths (see ``is_session_stale``): a restart of
+    the API while workers are making progress must not kill a healthy run.
+    Also finalizes any group runs whose sessions are all now terminal.
+
+    Two steps. First, targets that are certainly dead are failed on their own
+    (``fail_dead_targets``) and their sessions finalized, so one lost check
+    ends its session within minutes with whatever its siblings found, instead
+    of waiting for the idle limit or the ceiling. Second, whatever is still
+    active is judged by ``is_session_stale``. ``pending`` is included because a
+    lost ``run_session_checks`` job leaves a session there forever.
+
+    Returns the number of sessions failed or finalized by the sweep.
+    """
+    now = utc_now()
+    swept_count = 0
+
+    dead: list[tuple[str, str | None, str | None]] = []
+    for sid in await fail_dead_targets(session_factory, now):
+        finalized, _status, run_id, group_id = await _try_finalize_session(session_factory, sid, timed_out=True)
+        if finalized:
+            dead.append((sid, run_id, group_id))
+    if dead:
+        swept_count += len(dead)
+        await _settle_swept(session_factory, dead, on_session_failed)
+
+    async with session_factory() as db:
+        active = (
+            await db.execute(
+                select(CheckSession.session_id, CheckSession.created_at).where(
+                    col(CheckSession.status).in_(_SWEEPABLE_STATUSES)
+                )
+            )
+        ).all()
+        if not active:
+            return swept_count
+
+        latest_activity = await _latest_target_activity(db)
+        idle = timedelta(minutes=idle_minutes)
+        max_age = timedelta(minutes=max_minutes)
+        stale_ids = [
+            sid
+            for sid, created_at in active
+            if is_session_stale(
+                created_at=created_at, latest_activity=latest_activity, now=now, idle=idle, max_age=max_age
+            )
+        ]
+        if not stale_ids:
+            return swept_count
+
+        # Re-check the status under the row lock: a session can finish between
+        # the read above and here, and a finished session must not be rewritten.
+        result = await db.execute(
             select(CheckSession)
-            .where(col(CheckSession.status).in_(("queued", "running")))
-            .where(CheckSession.created_at < cutoff)
+            .where(col(CheckSession.session_id).in_(stale_ids))
+            .where(col(CheckSession.status).in_(_SWEEPABLE_STATUSES))
             .with_for_update(skip_locked=True)
         )
         stale = list(result.scalars().all())
@@ -1152,14 +1340,19 @@ async def cleanup_stale_sessions(
             db.add(cs)
         if stale:
             await db.commit()
-            logger.warning("Cleaned up %d stale queued/running session(s)", len(stale))
+            logger.warning(
+                "Cleaned up %d stale session(s) (idle>%dm across active sessions, or older than %dm)",
+                len(stale),
+                idle_minutes,
+                max_minutes,
+            )
 
         stale_sids = [cs.session_id for cs in stale]
         if stale_sids:
             target_result = await db.execute(
                 select(SessionTarget)
                 .where(SessionTarget.session_id.in_(stale_sids))  # type: ignore[union-attr]
-                .where(col(SessionTarget.status).in_(("queued", "running")))
+                .where(col(SessionTarget.status).in_(("pending", "queued", "running")))
             )
             stuck_targets = list(target_result.scalars().all())
             for t in stuck_targets:
@@ -1169,10 +1362,11 @@ async def cleanup_stale_sessions(
                 db.add(t)
             if stuck_targets:
                 await db.commit()
-                logger.warning("Marked %d orphaned queued/running target(s) as timed out", len(stuck_targets))
+                logger.warning("Marked %d orphaned target(s) as timed out", len(stuck_targets))
 
-    group_run_ids = {(cs.group_run_id, cs.group_id) for cs in stale if cs.group_run_id and cs.group_id}
-    for run_id, group_id in group_run_ids:
-        await _try_finalize_group_run(session_factory, run_id, group_id)
+    if stale:
+        await _settle_swept(
+            session_factory, [(cs.session_id, cs.group_run_id, cs.group_id) for cs in stale], on_session_failed
+        )
 
-    return len(stale)
+    return swept_count + len(stale)
