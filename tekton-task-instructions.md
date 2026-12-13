@@ -177,7 +177,7 @@ each. The full set:
 | `ok` | every target healthy | n/a |
 | `unhealthy` | reachable but unhealthy/degraded | **no** — real failure |
 | `unresolved` | URL unreachable, or a GUID matched nothing | no |
-| `not_ready` | targets still provisioning — too early, not broken | yes |
+| `not_ready` | targets still provisioning, or the Workshop is scheduled and has no instances yet — too early, not broken | yes |
 | `timed_out` | abandoned mid-run and swept server-side | yes |
 | `null` | not finished yet (`terminal` is `false`) | — |
 

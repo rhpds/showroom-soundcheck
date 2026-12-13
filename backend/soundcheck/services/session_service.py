@@ -858,7 +858,14 @@ def _status_for_resolution_entry(
     is_placeholder = not entry.get("url")
     prov_status = entry.get("provision_status") or None
     resolution_error = entry.get("resolution_error") or None
+    resolution_note = entry.get("resolution_note") or None
 
+    if resolution_note and not resolution_error:
+        # The parent object exists but has nothing to check yet (e.g. a
+        # scheduled Workshop). That is "too early", so it is `provisioning`
+        # (verdict `not_ready`, retryable), with the explanation carried in
+        # error_message, which the UI already renders under the target.
+        return "provisioning", resolution_note, prov_status
     if resolution_error:
         return "error", f"{resolution_error_prefix}{resolution_error}", prov_status
     if is_placeholder and prov_status and "failed" in prov_status:

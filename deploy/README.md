@@ -429,7 +429,7 @@ warrant different responses:
 | `ok` | every target healthy | pass |
 | `unhealthy` | reachable but unhealthy/degraded | **fail** -- a real problem |
 | `unresolved` | URL unreachable, or a GUID matched nothing | fail; check the input |
-| `not_ready` | targets still provisioning -- too early, not broken | retry later |
+| `not_ready` | targets still provisioning, or the Workshop is scheduled and has no instances yet -- too early, not broken | retry later |
 | `timed_out` | abandoned mid-run by the stale-session sweep | retry |
 | `null` | not finished yet (`terminal` is `false`) | keep polling |
 
