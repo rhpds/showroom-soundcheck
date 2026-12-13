@@ -40,6 +40,24 @@ class TestUnhealthyVerdict:
         assert derive_session_verdict(["unhealthy", "error"]) == ("failed", "unhealthy")
 
 
+class TestTimedOutVerdict:
+    """The sweep sets `timed_out` after failing targets whose check job was lost."""
+
+    def test_error_target_from_a_lost_job_is_timed_out_not_unresolved(self) -> None:
+        """Its `error` means "no verdict was produced", which a CI gate may
+        retry; `unresolved` would say the input never resolved."""
+        assert derive_session_verdict(["healthy", "error"], timed_out=True) == ("failed", "timed_out")
+
+    def test_a_real_unhealthy_result_still_wins(self) -> None:
+        assert derive_session_verdict(["unhealthy", "error"], timed_out=True) == ("failed", "unhealthy")
+
+    def test_not_ready_still_wins(self) -> None:
+        assert derive_session_verdict(["provisioning", "error"], timed_out=True) == ("failed", "not_ready")
+
+    def test_default_is_unchanged(self) -> None:
+        assert derive_session_verdict(["healthy", "error"]) == ("failed", "unresolved")
+
+
 class TestUnresolvedVerdict:
     def test_error_target_is_unresolved(self) -> None:
         """`error` covers a GUID that matched nothing and a URL that didn't

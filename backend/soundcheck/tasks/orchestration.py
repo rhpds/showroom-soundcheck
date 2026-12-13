@@ -9,6 +9,7 @@ import uuid
 
 from sqlmodel import select
 
+from ..config import CHECK_JOB_TIMEOUT_SECONDS
 from ..models import CheckSession, GroupRun, SessionGroup, SessionTarget
 from ..services.session_service import (
     _mark_session_failed,
@@ -104,13 +105,31 @@ async def sync_metadata(ctx: TaskContext, *, group_id: str) -> None:
         await clear_metadata_syncing(ctx["redis"], group_id)
 
 
+def _announce_swept_session(redis):
+    """Callback for the sweep: tell open streams a swept session has ended.
+
+    The sweep writes the terminal status straight to the DB, so without this a
+    browser on the session or group page keeps showing it as running until the
+    next reload.
+    """
+
+    async def announce(session_id: str, group_id: str | None) -> None:
+        await publish_session_event(redis, session_id, "session_complete", {"status": "failed"})
+        await publish_group_event(redis, group_id, "group_updated")
+
+    return announce
+
+
 async def sweep_stale_sessions(ctx: TaskContext) -> None:
-    """Periodically mark abandoned 'queued' or 'running' sessions as failed and
+    """Periodically fail abandoned 'pending', 'queued' or 'running' sessions and
     finalize orphaned group runs. Runs every 5 minutes on the orchestration worker.
 
-    Limits come from STALE_SESSION_IDLE_MINUTES / STALE_SESSION_MAX_MINUTES; the
-    rule itself is session_service.is_session_stale."""
-    count = await cleanup_stale_sessions(ctx["session_factory"])
+    Dead targets are failed first and their sessions finalized; the rest are
+    judged by STALE_SESSION_IDLE_MINUTES / STALE_SESSION_MAX_MINUTES via
+    session_service.is_session_stale."""
+    count = await cleanup_stale_sessions(
+        ctx["session_factory"], on_session_failed=_announce_swept_session(ctx["redis"])
+    )
     if count:
         logger.info("Sweep: cleaned up %d stale session(s)", count)
 
@@ -285,7 +304,7 @@ async def _enqueue_target_checks(session_factory, redis, checks_queue, sid: str,
             url=t.url,
             group_id=group_id or "",
             request_id=request_id,
-            timeout=300,
+            timeout=CHECK_JOB_TIMEOUT_SECONDS,
         )
 
 

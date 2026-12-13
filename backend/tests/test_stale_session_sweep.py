@@ -22,9 +22,11 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from soundcheck.config import CHECK_JOB_TIMEOUT_SECONDS
 from soundcheck.models import CheckSession, SessionTarget
 from soundcheck.services import session_service
 from soundcheck.services.session_service import is_session_stale
+from soundcheck.tasks import orchestration
 
 NOW = datetime(2026, 12, 11, 5, 30, 0, tzinfo=UTC)
 IDLE = timedelta(minutes=10)
@@ -123,6 +125,9 @@ class _Result:
     def scalars(self) -> "_Result":
         return self
 
+    def first(self):
+        return self._rows[0] if self._rows else None
+
 
 class _SweepSession:
     """Returns one scripted result per `execute`, in call order."""
@@ -160,12 +165,18 @@ class _Factory:
 
 @pytest.fixture
 def finalized(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Records group-run finalizations. No target is dead unless a test says so,
+    so the scripted sessions below only see the session-level queries."""
     calls: list = []
 
     async def fake_finalize(_factory, run_id, group_id) -> None:
         calls.append((run_id, group_id))
 
+    async def no_dead_targets(_factory, now=None) -> list[str]:
+        return []
+
     monkeypatch.setattr(session_service, "_try_finalize_group_run", fake_finalize)
+    monkeypatch.setattr(session_service, "fail_dead_targets", no_dead_targets)
     monkeypatch.setattr(session_service, "utc_now", lambda: NOW)
     return calls
 
@@ -225,7 +236,7 @@ class TestCleanupStaleSessions:
                 _Result(rows=[]),
             ]
         )
-        assert await session_service.cleanup_stale_sessions(_Factory(session)) == 1
+        assert await session_service.cleanup_stale_sessions(_Factory(session), idle_minutes=10, max_minutes=60) == 1
         lock_sql = compiled_sql(session.executed[2])
         assert "'old'" in lock_sql
         assert "'young'" not in lock_sql
@@ -244,7 +255,7 @@ class TestCleanupStaleSessions:
         await session_service.cleanup_stale_sessions(_Factory(session))
         lock_sql = compiled_sql(session.executed[2])
         assert "FOR UPDATE SKIP LOCKED" in lock_sql
-        assert "sessions.status IN ('queued', 'running')" in lock_sql
+        assert "sessions.status IN ('pending', 'queued', 'running')" in lock_sql
 
     async def test_custom_limits_are_honoured(self, finalized: list) -> None:
         """The limits are settings, not constants: a 3-minute ceiling sweeps a
@@ -268,10 +279,216 @@ class TestLatestActivityQuery:
 
         sql = compiled_sql(session.executed[0])
         assert "max(greatest(session_targets.check_started_at, session_targets.check_completed_at))" in sql
-        assert "sessions.status IN ('queued', 'running')" in sql
+        assert "sessions.status IN ('pending', 'queued', 'running')" in sql
         assert SessionTarget.__tablename__ in sql
         assert CheckSession.__tablename__ in sql
 
     async def test_returns_the_scalar(self) -> None:
         session = _SweepSession([_Result(scalar=SimpleNamespace(marker=1))])
         assert (await session_service._latest_target_activity(session)).marker == 1  # type: ignore[arg-type,union-attr]
+
+
+# ---------------------------------------------------------------------------
+# pending sessions
+# ---------------------------------------------------------------------------
+
+
+class TestPendingSessions:
+    async def test_lost_orchestration_job_leaves_a_pending_session_that_is_swept(self, finalized: list) -> None:
+        """If `run_session_checks` is lost, the session never leaves `pending`:
+        no target ever starts, so nothing else would ever close it or its group
+        run. It must be read by the first query and passed to the lock query."""
+        lost = _cs("lost")
+        lost.status = "pending"
+        session = _SweepSession(
+            [
+                _Result(rows=[("lost", ago(minutes=15))]),
+                _Result(scalar=None),
+                _Result(rows=[lost]),
+                _Result(rows=[]),
+            ]
+        )
+        assert await session_service.cleanup_stale_sessions(_Factory(session)) == 1
+        assert "'pending'" in compiled_sql(session.executed[0])
+        assert "'pending'" in compiled_sql(session.executed[2])
+        assert (lost.status, lost.reason) == ("failed", "timed_out")
+
+    async def test_orphaned_pending_targets_are_failed_with_the_session(self, finalized: list) -> None:
+        pending_target = SessionTarget(session_id="lost", status="pending")
+        session = _SweepSession(
+            [
+                _Result(rows=[("lost", ago(minutes=15))]),
+                _Result(scalar=None),
+                _Result(rows=[_cs("lost")]),
+                _Result(rows=[pending_target]),
+            ]
+        )
+        await session_service.cleanup_stale_sessions(_Factory(session))
+        assert "'pending', 'queued', 'running'" in compiled_sql(session.executed[3])
+        assert pending_target.status == "error"
+
+    async def test_young_pending_session_is_left_alone(self, finalized: list) -> None:
+        """A session still waiting for the orchestration queue is not idle."""
+        session = _SweepSession([_Result(rows=[("new", ago(seconds=30))]), _Result(scalar=None)])
+        assert await session_service.cleanup_stale_sessions(_Factory(session)) == 0
+
+
+# ---------------------------------------------------------------------------
+# dead targets
+# ---------------------------------------------------------------------------
+
+
+class TestFailDeadTargets:
+    async def test_fails_running_targets_past_timeout_plus_grace(self) -> None:
+        """SAQ cancels a check job at CHECK_JOB_TIMEOUT_SECONDS, and a dead
+        worker's job is aborted after the same limit. Neither runs our code, so
+        the target stays `running`. Past timeout + grace it is certainly dead."""
+        session = _SweepSession([_Result(rows=[("b",), ("a",), ("a",)])])
+        factory = _Factory(session)
+        assert await session_service.fail_dead_targets(factory, NOW) == ["a", "b"]
+        assert session.commits == 1
+
+        stmt = session.executed[0]
+        sql = compiled_sql(stmt)
+        assert "UPDATE session_targets SET status='error'" in sql
+        assert "session_targets.status = 'running'" in sql
+        assert "RETURNING session_targets.session_id" in sql
+        assert "'pending', 'queued', 'running'" in sql
+
+        cutoff = NOW - timedelta(seconds=CHECK_JOB_TIMEOUT_SECONDS + session_service.DEAD_TARGET_GRACE_SECONDS)
+        assert cutoff in stmt.compile(dialect=postgresql.dialect()).params.values()
+
+    async def test_completion_time_is_the_job_deadline_not_now(self) -> None:
+        """Failing a dead target must not look like fresh progress, or the idle
+        rule would be pushed back by the very sweep that found the death."""
+        session = _SweepSession([_Result(rows=[])])
+        await session_service.fail_dead_targets(_Factory(session), NOW)
+        params = session.executed[0].compile(dialect=postgresql.dialect()).params
+        assert timedelta(seconds=CHECK_JOB_TIMEOUT_SECONDS) in params.values()
+        assert NOW not in params.values()
+
+    async def test_nothing_dead_returns_empty(self) -> None:
+        session = _SweepSession([_Result(rows=[])])
+        assert await session_service.fail_dead_targets(_Factory(session), NOW) == []
+
+
+class TestDeadTargetSweep:
+    @pytest.fixture
+    def dead(self, monkeypatch: pytest.MonkeyPatch, finalized: list) -> dict:
+        """Two sessions had a dead target; only `s1` has nothing left to wait for."""
+        seen: dict = {"timed_out": []}
+
+        async def dead_targets(_factory, now=None) -> list[str]:
+            return ["s1", "s2"]
+
+        async def fake_try_finalize(_factory, sid, *, timed_out=False):
+            seen["timed_out"].append(timed_out)
+            return (True, "failed", "run-1", "g1") if sid == "s1" else (False, None, "run-1", "g1")
+
+        monkeypatch.setattr(session_service, "fail_dead_targets", dead_targets)
+        monkeypatch.setattr(session_service, "_try_finalize_session", fake_try_finalize)
+        return seen
+
+    async def test_finalizes_the_session_with_timed_out_and_counts_it(self, dead: dict, finalized: list) -> None:
+        """One lost check ends its session now, not after the idle limit or the
+        ceiling. `s2` still has live targets, so the last of them closes it."""
+        session = _SweepSession([_Result(rows=[])])
+        assert await session_service.cleanup_stale_sessions(_Factory(session)) == 1
+        assert dead["timed_out"] == [True, True]
+        assert finalized == [("run-1", "g1")]
+
+    async def test_announces_each_finalized_session(self, dead: dict, finalized: list) -> None:
+        announced: list = []
+
+        async def announce(sid: str, group_id: str | None) -> None:
+            announced.append((sid, group_id))
+
+        session = _SweepSession([_Result(rows=[])])
+        await session_service.cleanup_stale_sessions(_Factory(session), on_session_failed=announce)
+        assert announced == [("s1", "g1")]
+
+    async def test_a_failing_announcement_does_not_abort_the_sweep(self, dead: dict, finalized: list) -> None:
+        async def broken(sid: str, group_id: str | None) -> None:
+            raise RuntimeError("redis down")
+
+        session = _SweepSession([_Result(rows=[])])
+        assert await session_service.cleanup_stale_sessions(_Factory(session), on_session_failed=broken) == 1
+        assert finalized == [("run-1", "g1")]
+
+    async def test_stale_sessions_are_announced_too(self, finalized: list) -> None:
+        announced: list = []
+
+        async def announce(sid: str, group_id: str | None) -> None:
+            announced.append((sid, group_id))
+
+        session = _SweepSession(
+            [
+                _Result(rows=[("a", ago(minutes=15))]),
+                _Result(scalar=None),
+                _Result(rows=[_cs("a", "run-1")]),
+                _Result(rows=[]),
+            ]
+        )
+        assert await session_service.cleanup_stale_sessions(_Factory(session), on_session_failed=announce) == 1
+        assert announced == [("a", "g1")]
+
+
+# ---------------------------------------------------------------------------
+# orchestration wiring
+# ---------------------------------------------------------------------------
+
+
+class _Redis:
+    def __init__(self) -> None:
+        self.published: list[tuple[str, str]] = []
+
+    async def publish(self, channel: str, payload: str) -> None:
+        self.published.append((channel, payload))
+
+
+class TestAnnounceSwept:
+    async def test_publishes_session_complete_and_group_updated(self) -> None:
+        redis = _Redis()
+        await orchestration._announce_swept_session(redis)("s1", "g1")
+        assert [c for c, _ in redis.published] == ["session:s1", "group:g1"]
+        assert '"type": "session_complete"' in redis.published[0][1]
+        assert '"status": "failed"' in redis.published[0][1]
+        assert '"type": "group_updated"' in redis.published[1][1]
+
+    async def test_session_without_a_group_publishes_only_the_session_event(self) -> None:
+        redis = _Redis()
+        await orchestration._announce_swept_session(redis)("s1", None)
+        assert [c for c, _ in redis.published] == ["session:s1"]
+
+
+class _Queue:
+    def __init__(self) -> None:
+        self.jobs: list[dict] = []
+
+    async def enqueue(self, name: str, **kwargs) -> None:
+        self.jobs.append({"name": name, **kwargs})
+
+
+class TestJobTimeoutIsOneConstant:
+    async def test_check_jobs_are_enqueued_with_the_shared_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The dead-target rule assumes a job cannot outlive this value. If the
+        enqueue site and the sweep ever disagree, a live check gets failed."""
+        target = SimpleNamespace(id=1, url="https://x", status="pending", session_id="s1")
+        cs = SimpleNamespace(group_id="g1")
+        session = _SweepSession(
+            [_Result(rows=[target]), _Result(rows=[cs]), _Result(rows=[target])],
+        )
+
+        async def noop(*_a, **_k) -> None:
+            return None
+
+        monkeypatch.setattr(orchestration, "publish_session_event", noop)
+        monkeypatch.setattr(orchestration, "publish_group_event", noop)
+        queue = _Queue()
+        await orchestration._enqueue_target_checks(_Factory(session), None, queue, "s1")
+        assert [j["timeout"] for j in queue.jobs] == [CHECK_JOB_TIMEOUT_SECONDS]
+
+    def test_idle_floor_uses_the_same_value(self) -> None:
+        from soundcheck.config import Settings
+
+        assert Settings._CHECK_JOB_TIMEOUT_SECONDS == CHECK_JOB_TIMEOUT_SECONDS

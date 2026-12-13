@@ -18,6 +18,13 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
 
+# SAQ job timeout for one `check_target` job. A job older than this has been
+# cancelled (or its worker is gone), so the stale sweep can treat a target still
+# `running` past it as dead. Used by tasks/orchestration.py when enqueueing, by
+# the idle-limit floor below, and by session_service's dead-target rule: keep
+# them on this one value or they drift apart.
+CHECK_JOB_TIMEOUT_SECONDS = 300
+
 
 # ---------------------------------------------------------------------------
 # Shared parsing helpers for comma-separated env vars.
@@ -129,15 +136,17 @@ class Settings(BaseSettings):
     # finished across *all* active sessions for `stale_session_idle_minutes`
     # (workers are dead or the job was lost), or when it is older than
     # `stale_session_max_minutes` whatever else is happening (the ceiling for a
-    # lost job sitting next to a busy, unrelated run). See
-    # session_service.is_session_stale.
+    # lost job sitting next to a busy, unrelated run). A target that is still
+    # `running` well past the job timeout is handled separately and sooner (see
+    # session_service.fail_dead_targets), so the ceiling only has to cover jobs
+    # that vanished while still queued. See session_service.is_session_stale.
     stale_session_idle_minutes: int = 10
-    stale_session_max_minutes: int = 60
+    stale_session_max_minutes: int = 120
 
-    # `check_target` is enqueued with timeout=300 (tasks/orchestration.py). A
-    # worker slot can go that long between a start and a finish, so an idle
-    # limit at or below it would sweep a run whose workers are all busy.
-    _CHECK_JOB_TIMEOUT_SECONDS: ClassVar[int] = 300
+    # `check_target` is enqueued with CHECK_JOB_TIMEOUT_SECONDS. A worker slot
+    # can go that long between a start and a finish, so an idle limit at or
+    # below it would sweep a run whose workers are all busy.
+    _CHECK_JOB_TIMEOUT_SECONDS: ClassVar[int] = CHECK_JOB_TIMEOUT_SECONDS
 
     _POSITIVE_INT_DEFAULTS: ClassVar[dict[str, int]] = {
         "check_concurrency": 20,
@@ -148,7 +157,7 @@ class Settings(BaseSettings):
         "max_sse_connections": 200,
         "qa_healthcheck_timeout": 90,
         "stale_session_idle_minutes": 10,
-        "stale_session_max_minutes": 60,
+        "stale_session_max_minutes": 120,
     }
 
     @field_validator(

@@ -62,7 +62,7 @@ class TestDefaults:
         assert s.max_sse_connections == 200
         assert s.qa_healthcheck_timeout == 90
         assert s.stale_session_idle_minutes == 10
-        assert s.stale_session_max_minutes == 60
+        assert s.stale_session_max_minutes == 120
         assert s.verify_ssl is True
         assert s.log_format == "text"
         assert s.cors_origins == ["http://localhost:5173"]
@@ -118,7 +118,7 @@ class TestStaleSessionLimits:
 
     def test_non_numeric_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="banana", STALE_SESSION_MAX_MINUTES="")
-        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (10, 60)
+        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (10, 120)
 
     @pytest.mark.parametrize("idle", ["1", "5", "0", "-3"])
     def test_idle_below_the_job_timeout_is_raised(self, monkeypatch: pytest.MonkeyPatch, idle: str) -> None:

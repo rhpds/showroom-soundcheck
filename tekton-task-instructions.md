@@ -327,8 +327,10 @@ Full per-target detail belongs in **stdout**, not results.
 ### 6.1 Distinguish infrastructure flakes from real failures
 
 A background sweep (`cleanup_stale_sessions`, cron every 5 min) marks a
-`queued` or `running` session as `failed` when no check has made progress for
-**>10 minutes**, or when the session is older than 60 minutes. That is
+`pending`, `queued` or `running` session as `failed` when a check job was lost
+(a target still `running` over 6 minutes after it started), when no check has
+made progress for **>10 minutes**, or when the session is older than 120
+minutes. That is
 **not** a health-check failure — the run was abandoned server-side and proved
 nothing.
 
