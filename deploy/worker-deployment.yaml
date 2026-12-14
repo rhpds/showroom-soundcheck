@@ -134,3 +134,67 @@ spec:
               memory: 256Mi
             limits:
               memory: 512Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: showroom-soundcheck-priority-check-worker
+  namespace: showroom-soundcheck
+  labels:
+    app.kubernetes.io/name: showroom-soundcheck-priority-check-worker
+    app.kubernetes.io/version: v1.9.0
+    app.kubernetes.io/part-of: showroom-soundcheck
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: showroom-soundcheck-priority-check-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: showroom-soundcheck-priority-check-worker
+        app.kubernetes.io/version: v1.9.0
+        app.kubernetes.io/part-of: showroom-soundcheck
+        app.kubernetes.io/component: worker
+    spec:
+      containers:
+        - name: worker
+          image: quay.io/rhpds/showroom-soundcheck-backend:v1.9.0
+          imagePullPolicy: IfNotPresent
+          command:
+            - saq
+            - soundcheck.worker.priority_check_settings
+            - --workers
+            - "1"
+          envFrom:
+            - configMapRef:
+                name: showroom-soundcheck-config
+            - secretRef:
+                name: postgres-credentials
+          env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: PYTHONPATH
+              value: /app
+          livenessProbe:
+            exec:
+              command:
+                - saq
+                - soundcheck.worker.priority_check_settings
+                - --check
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi

@@ -66,7 +66,7 @@ services:
       # surface is visible here next to the key that unlocks it. Exact
       # METHOD:/path entries -- a prefix no longer grants everything beneath
       # it, so adding a backend route does not publish it to developer keys.
-      DEVELOPER_API_ENDPOINTS: ${DEVELOPER_API_ENDPOINTS:-GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary}
+      DEVELOPER_API_ENDPOINTS: ${DEVELOPER_API_ENDPOINTS:-GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary,PUT:/api/groups/by-key/{external_key},POST:/api/groups/{group_id}/runs,GET:/api/groups/{group_id}/summary,GET:/api/groups/summaries}
       # Matches the backend service's API_KEY so the credential swap is
       # exercised locally: the gateway strips the caller's developer key and
       # substitutes this one, which is what lets mutating requests through
@@ -128,6 +128,7 @@ services:
       saq soundcheck.worker.orchestration_settings
       --web --port 8080
       --extra-web-settings soundcheck.worker.check_settings
+      --extra-web-settings soundcheck.worker.priority_check_settings
       --workers ${SAQ_WORKERS:-1}
     ports:
       - "${SAQ_WEB_PORT:-8080}:8080"
@@ -183,6 +184,41 @@ services:
       - ./backend/soundcheck:/app/soundcheck:z
     healthcheck:
       test: ["CMD-SHELL", "saq soundcheck.worker.check_settings --check || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
+  # Drains the `checks-priority` queue: small re-runs (POST /api/groups/{id}/runs
+  # with priority=high) that must not wait behind a window-sized run on the
+  # normal check queue. Same image and task as check-worker.
+  priority-check-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: showroom-soundcheck-priority-check-worker
+    restart: unless-stopped
+    command: saq soundcheck.worker.priority_check_settings --workers ${SAQ_WORKERS:-1}
+    environment:
+      REDIS_URL: redis://redis:6379
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-soundcheck}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-soundcheck_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-soundcheck}
+      PRIORITY_CHECK_CONCURRENCY: ${PRIORITY_CHECK_CONCURRENCY:-5}
+      VERIFY_SSL: ${VERIFY_SSL:-false}
+      ALLOWED_URL_PATTERNS: ${ALLOWED_URL_PATTERNS:-*.redhat.com,*.opentlc.com,*.rhdp.net,*.redhatworkshops.io}
+      PYTHONPATH: /app
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - ./backend/soundcheck:/app/soundcheck:z
+    healthcheck:
+      test: ["CMD-SHELL", "saq soundcheck.worker.priority_check_settings --check || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3

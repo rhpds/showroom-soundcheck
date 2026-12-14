@@ -1,12 +1,13 @@
 """Group API routes."""
 
 import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from sqlmodel import col, select
 
@@ -19,6 +20,12 @@ from ..schemas import (
     GroupListItem,
     GroupPublic,
     GroupRename,
+    GroupRunAccepted,
+    GroupRunRequest,
+    GroupSummariesResponse,
+    GroupSummary,
+    GroupUpsert,
+    GroupUpsertResponse,
     IdentifierStr,
     NameResponse,
     PaginatedResponse,
@@ -29,7 +36,7 @@ from ..schemas import (
     TargetPublic,
 )
 from ..services import session_service
-from ..tasks.events import is_metadata_syncing, mark_metadata_syncing
+from ..tasks.events import is_metadata_syncing, mark_metadata_syncing, publish_group_event
 from ..worker import queue
 from ._serializers import (
     group_to_list_item,
@@ -41,6 +48,11 @@ from ._serializers import (
 from ._sse import sse_capacity_guard, stream_status_changes
 
 router = APIRouter(prefix="/groups", tags=["groups"])
+logger = logging.getLogger(__name__)
+
+# Suggested poll interval for a run's summary (RFC 9110 Retry-After), matching
+# routes/sessions.py for the same reason: a client should not hardcode it.
+_POLL_RETRY_AFTER_SECONDS = 3
 
 _sse_semaphore = asyncio.Semaphore(MAX_SSE_CONNECTIONS)
 _sse_guard = sse_capacity_guard(_sse_semaphore)
@@ -167,6 +179,81 @@ async def stream_group_statuses(
     ) as events:
         async for event in events:
             yield event
+
+
+@router.put(
+    "/by-key/{external_key}",
+    response_model=GroupUpsertResponse,
+    responses={
+        201: {"model": GroupUpsertResponse, "description": "Group created"},
+        200: {"model": GroupUpsertResponse, "description": "Existing group reconciled (or already identical)"},
+    },
+)
+async def upsert_group_by_key(
+    external_key: Annotated[IdentifierStr, Path()],
+    body: GroupUpsert,
+    response: Response,
+    db: DbSession,
+):
+    """Create or reconcile the group named by a caller-chosen key.
+
+    Idempotent: the body is the full desired definition, so sources not listed
+    are removed. A repeat call with the same body changes nothing. Only groups
+    that carry an external key are reachable here; a UI-created group cannot be
+    edited through this route. Past sessions of a removed source stay as history.
+    """
+    if not body.name.strip():
+        raise HTTPException(status_code=422, detail="Group name is required")
+    if not body.guids and not body.workshop_guids and not body.resource_pools:
+        raise HTTPException(status_code=422, detail="Add at least one GUID, workshop GUID, or resource pool")
+
+    cluster = body.babylon_cluster.strip() if body.babylon_cluster.strip() != "(auto)" else ""
+    grp, created, sources_changed = await session_service.upsert_group_by_key(
+        db,
+        external_key=external_key,
+        name=body.name,
+        guids=body.guids,
+        workshop_guids=body.workshop_guids,
+        resource_pools=body.resource_pools,
+        babylon_cluster=cluster,
+    )
+    if sources_changed:
+        # Same reasoning as add_source/create_group: flag it before enqueueing
+        # so a stream opened right after sees the sync in flight.
+        await mark_metadata_syncing(queue.redis, grp.group_id)
+        await queue.enqueue("sync_metadata", group_id=grp.group_id)
+
+    response.status_code = 201 if created else 200
+    return GroupUpsertResponse(
+        group_id=grp.group_id,
+        external_key=external_key,
+        name=grp.name,
+        created=created,
+        sources_changed=sources_changed,
+        source_count=len(session_service.group_sources(grp)),
+    )
+
+
+# Registered before `/{group_id}` below: "summaries" must not be read as a group id.
+@router.get("/summaries", response_model=GroupSummariesResponse)
+async def get_group_summaries(
+    db: DbSession,
+    external_keys: Annotated[list[IdentifierStr], Query(min_length=1, max_length=100)],
+):
+    """Summaries for several keyed groups at once (repeat ``external_keys=``).
+
+    Same payload as ``GET /{group_id}/summary`` per group, in four queries
+    however many keys. Unknown keys are listed in ``not_found`` rather than
+    failing the call, so one deleted group does not blank a whole poll.
+    """
+    keys = list(dict.fromkeys(external_keys))
+    rows = await db.execute(select(SessionGroup).where(col(SessionGroup.external_key).in_(keys)))
+    groups = {g.external_key: g for g in rows.scalars().all()}
+    found = [groups[k] for k in keys if k in groups]
+    return GroupSummariesResponse(
+        summaries=await session_service.fetch_group_summaries(db, found),
+        not_found=[k for k in keys if k not in groups],
+    )
 
 
 async def _fetch_group_detail(group_id: str) -> GroupDetail | None:
@@ -298,6 +385,77 @@ async def stream_group(group_id: str, request: Request) -> AsyncIterator[ServerS
     finally:
         await pubsub.unsubscribe(f"group:{group_id}")
         await pubsub.close()
+
+
+@router.get("/{group_id}/summary", response_model=GroupSummary)
+async def get_group_summary(group_id: str, db: DbSession):
+    """Fixed-size verdict for polling: one entry per current source.
+
+    Per source, the newest session decides, with target counts, ``started_at``,
+    ``last_progress_at`` and the session id to link to. A source that has never
+    run is listed with a null ``session_id``. Cost does not grow with the number
+    of showrooms or the number of past runs.
+    """
+    grp = (await db.execute(select(SessionGroup).where(SessionGroup.group_id == group_id))).scalars().first()
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+    return (await session_service.fetch_group_summaries(db, [grp]))[0]
+
+
+@router.post("/{group_id}/runs", response_model=GroupRunAccepted, status_code=202)
+async def create_group_run(group_id: str, body: GroupRunRequest, request: Request, response: Response, db: DbSession):
+    """Start one run over all, or a chosen subset, of the group's sources.
+
+    Unlike ``/run`` and ``/run-source`` the run and its sessions exist when this
+    returns, so the caller gets ``run_id`` and can poll ``GET /{group_id}/summary``
+    straight away. Checks are enqueued afterwards; if the queue is down the
+    sessions are left ``pending`` and the stale sweep closes them.
+
+    There is deliberately **no active-run guard**: a second call while a run is
+    active creates a second run and both finish. A caller that wants to refuse or
+    confirm a re-run checks the summary first. ``priority="high"`` runs the
+    checks on the priority queue.
+    """
+    grp = (await db.execute(select(SessionGroup).where(SessionGroup.group_id == group_id))).scalars().first()
+    if not grp:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    if body.sources is None:
+        chosen = session_service.group_sources(grp)
+    else:
+        if not body.sources:
+            raise HTTPException(status_code=422, detail="sources must not be empty; omit it to run every source")
+        chosen = list(dict.fromkeys((s.source_type, s.source_value) for s in body.sources))
+        current = set(session_service.group_sources(grp))
+        unknown = [f"{t}:{v}" for t, v in chosen if (t, v) not in current]
+        if unknown:
+            raise HTTPException(status_code=422, detail=f"Not sources of this group: {', '.join(unknown)}")
+    if not chosen:
+        raise HTTPException(status_code=422, detail="The group has no sources to run")
+
+    run_id, session_ids = await session_service.create_run_sessions(async_session_factory, group_id, chosen)
+    if not run_id:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    await publish_group_event(queue.redis, group_id, "run_started")
+    try:
+        for sid in session_ids:
+            await queue.enqueue(
+                "run_session_checks",
+                session_id=sid,
+                request_id=request.state.request_id,
+                priority=body.priority,
+                timeout=900,
+            )
+    except Exception as exc:
+        logger.exception("Could not enqueue run %s for group %s", run_id, group_id)
+        raise HTTPException(
+            status_code=503, detail="Job queue unavailable; the run will be closed by the sweep"
+        ) from exc
+
+    response.headers["Location"] = f"{request.scope.get('root_path', '')}/api/groups/{group_id}/summary"
+    response.headers["Retry-After"] = str(_POLL_RETRY_AFTER_SECONDS)
+    return GroupRunAccepted(run_id=run_id, group_id=group_id, session_count=len(session_ids), priority=body.priority)
 
 
 @router.post("/{group_id}/run", response_model=StatusResponse)

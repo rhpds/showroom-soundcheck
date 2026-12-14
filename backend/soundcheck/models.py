@@ -34,6 +34,12 @@ class SessionGroup(SQLModel, table=True):
     # route that mutates name/sources/babylon_cluster must call
     # session_service.refresh_content_hash afterwards or this goes stale.
     content_hash: str | None = Field(default=None, index=True)
+    # Caller-chosen stable identity, set only by PUT /api/groups/by-key/{key}
+    # (e.g. Labagator's one-group-per-session-window). Unique, unlike
+    # content_hash: the key names *which* group, the hash only says whether two
+    # definitions match. NULL for every UI-created group, and Postgres allows
+    # any number of NULLs under a unique index.
+    external_key: str | None = Field(default=None, unique=True, index=True)
     babylon_cluster: str = ""
     source_guids: list = Field(default=[], sa_type=sa.JSON)
     source_workshop_guids: list = Field(default=[], sa_type=sa.JSON)
@@ -88,6 +94,9 @@ class CheckSession(SQLModel, table=True):
     __table_args__ = (
         sa.Index("ix_sessions_status", "status"),
         sa.Index("ix_sessions_created_at", "created_at"),
+        # Serves "newest session per source of a group" (routes/groups.py
+        # summary): DISTINCT ON (source_type, source_value) ... created_at DESC.
+        sa.Index("ix_sessions_group_source", "group_id", "source_type", "source_value", "created_at"),
         sa.ForeignKeyConstraint(
             ["group_id"],
             ["session_groups.group_id"],
@@ -119,6 +128,13 @@ class CheckSession(SQLModel, table=True):
     # Nullable: NULL means pre-finalization, or a session that finalized
     # before this column existed.
     reason: str | None = Field(default=None)
+    # Which group source this session was created for ("rc_guid" /
+    # "workshop_guid" / "pool" plus its value). Only set for sessions a group run
+    # creates, one source each; NULL for ad-hoc sessions. Lets the group summary
+    # find a source's newest session without parsing `name`. Backfilled from the
+    # `name` prefix for sessions that predate it.
+    source_type: str | None = Field(default=None)
+    source_value: str | None = Field(default=None)
     pinned: bool = False
     created_at: datetime = Field(default_factory=utc_now, sa_type=sa.DateTime(timezone=True))
     completed_at: datetime | None = Field(default=None, sa_type=sa.DateTime(timezone=True))

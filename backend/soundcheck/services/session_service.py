@@ -18,6 +18,7 @@ from sqlmodel import col, select
 
 from ..config import CHECK_JOB_TIMEOUT_SECONDS, STALE_SESSION_IDLE_MINUTES, STALE_SESSION_MAX_MINUTES
 from ..models import CheckResult, CheckSession, GroupRun, SessionGroup, SessionTarget
+from ..schemas import GroupRunBrief, GroupSummary, SessionTargetCounts, SourceSummary
 from ..utils import escape_like, make_display_label, utc_now
 from . import babylon_client
 from .babylon_service import (
@@ -89,8 +90,15 @@ async def create_session(
     resource_pools: list[str] | None = None,
     group_id: str | None = None,
     group_run_id: str | None = None,
+    source_type: str | None = None,
+    source_value: str | None = None,
+    commit: bool = True,
 ) -> str:
-    """Create a new pending session with targets in the database. Returns session_id."""
+    """Create a new pending session with targets in the database. Returns session_id.
+
+    ``commit=False`` only flushes, so a caller creating a whole run can make it
+    one transaction: either every session of the run exists or none does.
+    """
     workshop_guids = workshop_guids or []
     resource_pools = resource_pools or []
     sid = str(uuid.uuid4())
@@ -107,6 +115,8 @@ async def create_session(
         source_resource_pools=resource_pools,
         babylon_cluster=babylon_cluster,
         display_label=display_label or make_display_label(urls, guids, workshop_guids, resource_pools),
+        source_type=source_type,
+        source_value=source_value,
         status="pending",
         created_at=now,
     )
@@ -121,7 +131,10 @@ async def create_session(
         )
         db.add(target)
 
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     return sid
 
 
@@ -424,10 +437,12 @@ async def create_group(
     workshop_guids: list[str],
     resource_pools: list[str],
     babylon_cluster: str = "",
+    external_key: str | None = None,
 ) -> SessionGroup:
     """Create a pending group. Returns the persisted SessionGroup."""
     grp = SessionGroup(
         group_id=str(uuid.uuid4()),
+        external_key=external_key,
         name=name,
         content_hash=compute_content_hash(
             name=name,
@@ -528,6 +543,280 @@ async def get_or_create_group(
         babylon_cluster=babylon_cluster,
     )
     return grp, True
+
+
+# ---------------------------------------------------------------------------
+# Keyed groups, runs and summaries
+# ---------------------------------------------------------------------------
+
+SOURCE_TYPES = ("rc_guid", "workshop_guid", "pool")
+_SOURCE_NAME_PREFIX = {"rc_guid": "RC: ", "workshop_guid": "Workshop: ", "pool": "Pool: "}
+
+
+def group_sources(grp: SessionGroup) -> list[tuple[str, str]]:
+    """A group's sources as ``(source_type, source_value)``, in a stable order."""
+    return (
+        [("rc_guid", v) for v in grp.get_guids()]
+        + [("workshop_guid", v) for v in grp.get_workshop_guids()]
+        + [("pool", v) for v in grp.get_resource_pools()]
+    )
+
+
+def _dedupe(values: Sequence[str]) -> list[str]:
+    """Strip blanks and duplicates, keeping first-seen order."""
+    seen: dict[str, None] = {}
+    for v in values:
+        v = v.strip()
+        if v:
+            seen.setdefault(v, None)
+    return list(seen)
+
+
+async def upsert_group_by_key(
+    db: AsyncSession,
+    *,
+    external_key: str,
+    name: str,
+    guids: list[str],
+    workshop_guids: list[str],
+    resource_pools: list[str],
+    babylon_cluster: str = "",
+) -> tuple[SessionGroup, bool, bool]:
+    """Create or reconcile the group identified by ``external_key``.
+
+    Returns ``(group, created, sources_changed)``. ``sources_changed`` is true
+    for a new group and for an existing one whose source set or cluster moved,
+    which is when the caller should re-sync metadata. An identical repeat call
+    changes nothing and writes nothing.
+
+    Takes an advisory transaction lock on the key first, like
+    get_or_create_group: two concurrent callers for the same key serialize
+    instead of both missing the SELECT and one hitting the unique index.
+
+    Only ever touches a group that carries this key, so it cannot edit a
+    UI-created group. Sources dropped from the definition are removed from the
+    group; their past sessions stay as history. ``refresh_content_hash`` runs
+    whenever the definition changes (see AGENTS.md).
+    """
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": f"external_key:{external_key}"})
+
+    name = name.strip()
+    guids, workshop_guids, resource_pools = _dedupe(guids), _dedupe(workshop_guids), _dedupe(resource_pools)
+    cluster = babylon_cluster.strip()
+
+    grp = (await db.execute(select(SessionGroup).where(SessionGroup.external_key == external_key))).scalars().first()
+    if grp is None:
+        grp = await create_group(
+            db,
+            name=name,
+            guids=guids,
+            workshop_guids=workshop_guids,
+            resource_pools=resource_pools,
+            babylon_cluster=cluster,
+            external_key=external_key,
+        )
+        return grp, True, True
+
+    before = (set(group_sources(grp)), grp.babylon_cluster or "")
+    renamed = grp.name != name
+    grp.name = name
+    grp.babylon_cluster = cluster
+    grp.source_guids = guids
+    grp.source_workshop_guids = workshop_guids
+    grp.source_resource_pools = resource_pools
+    after = (set(group_sources(grp)), cluster)
+    sources_changed = before != after
+
+    if not (sources_changed or renamed):
+        return grp, False, False
+
+    kept = {f"{t}:{v}" for t, v in after[0]}
+    grp.member_metadata = {k: v for k, v in grp.get_source_metadata().items() if k in kept}
+    refresh_content_hash(grp)
+    db.add(grp)
+    await db.commit()
+    await db.refresh(grp)
+    return grp, False, sources_changed
+
+
+async def create_run_sessions(
+    session_factory: async_sessionmaker,
+    group_id: str,
+    sources: Sequence[tuple[str, str]] | None = None,
+) -> tuple[str | None, list[str]]:
+    """Create one GroupRun and a pending session per source, in one transaction.
+
+    ``sources=None`` runs every source of the group. Returns ``(run_id,
+    session_ids)``, or ``(None, [])`` for an unknown group. The caller enqueues
+    ``run_session_checks`` for each session afterwards.
+
+    One transaction, so a run is never left with only some of its sessions. The
+    group is marked ``running`` in the same commit: a stream opened right after
+    the caller returns must not see the old terminal status and close.
+    """
+    run_id = str(uuid.uuid4())
+    async with session_factory() as db:
+        grp = (await db.execute(select(SessionGroup).where(SessionGroup.group_id == group_id))).scalars().first()
+        if not grp:
+            return None, []
+        chosen = group_sources(grp) if sources is None else list(sources)
+        for source_type, _value in chosen:
+            if source_type not in SOURCE_TYPES:
+                raise ValueError(f"Invalid source_type: {source_type}")
+
+        grp.status = "running"
+        db.add(grp)
+        db.add(GroupRun(run_id=run_id, group_id=group_id, status="running", created_at=utc_now()))
+        await db.flush()  # sessions reference the run by FK
+
+        cluster = grp.babylon_cluster or ""
+        session_ids: list[str] = []
+        for source_type, value in chosen:
+            session_ids.append(
+                await create_session(
+                    db,
+                    name=f"{_SOURCE_NAME_PREFIX[source_type]}{value}",
+                    urls=[],
+                    guids=[value] if source_type == "rc_guid" else [],
+                    workshop_guids=[value] if source_type == "workshop_guid" else [],
+                    resource_pools=[value] if source_type == "pool" else [],
+                    babylon_cluster=cluster,
+                    group_id=group_id,
+                    group_run_id=run_id,
+                    source_type=source_type,
+                    source_value=value,
+                    commit=False,
+                )
+            )
+        await db.commit()
+    return run_id, session_ids
+
+
+async def fetch_group_summaries(db: AsyncSession, groups: Sequence[SessionGroup]) -> list[GroupSummary]:
+    """Fixed-size verdicts for several groups, in four queries however many.
+
+    Per source, the newest session decides (so a re-run flips that source back
+    to pending). ``started_at`` is the first target start and
+    ``last_progress_at`` the newest target start or finish: the same
+    expression ``_latest_target_activity`` feeds the stale sweep, so a client's
+    "looks stuck" and the sweep's "is dead" never disagree. Targets are tallied
+    in SQL; response size does not grow with the number of showrooms.
+    """
+    if not groups:
+        return []
+    group_ids = [g.group_id for g in groups]
+
+    # Newest session per (group, source), via row_number() rather than DISTINCT ON:
+    # SQLAlchemy deprecates distinct(*columns) in favour of a dialect extension,
+    # and the window form reads the same on any backend. ix_sessions_group_source
+    # serves the partition and its ordering.
+    ranked = (
+        select(
+            CheckSession.group_id,
+            CheckSession.source_type,
+            CheckSession.source_value,
+            CheckSession.session_id,
+            CheckSession.group_run_id,
+            CheckSession.status,
+            CheckSession.reason,
+            CheckSession.created_at,
+            CheckSession.completed_at,
+            func.row_number()
+            .over(
+                partition_by=[CheckSession.group_id, CheckSession.source_type, CheckSession.source_value],
+                order_by=[col(CheckSession.created_at).desc(), col(CheckSession.id).desc()],
+            )
+            .label("rn"),
+        )
+        .where(col(CheckSession.group_id).in_(group_ids), col(CheckSession.source_type).is_not(None))
+        .subquery()
+    )
+    newest = (await db.execute(select(ranked).where(ranked.c.rn == 1))).all()
+    by_source = {(r.group_id, r.source_type, r.source_value): r for r in newest}
+
+    tallies: dict[str, dict] = {}
+    session_ids = [r.session_id for r in newest]
+    if session_ids:
+        rows = await db.execute(
+            select(
+                SessionTarget.session_id,
+                SessionTarget.status,
+                func.count(),
+                func.min(SessionTarget.check_started_at),
+                func.max(func.greatest(SessionTarget.check_started_at, SessionTarget.check_completed_at)),
+            )
+            .where(col(SessionTarget.session_id).in_(session_ids))
+            .group_by(SessionTarget.session_id, SessionTarget.status)
+        )
+        for sid, status, count, first_start, last_activity in rows.all():
+            t = tallies.setdefault(sid, {"counts": {}, "started": None, "progress": None})
+            t["counts"][status] = count
+            if first_start is not None and (t["started"] is None or first_start < t["started"]):
+                t["started"] = first_start
+            if last_activity is not None and (t["progress"] is None or last_activity > t["progress"]):
+                t["progress"] = last_activity
+
+    ranked_runs = (
+        select(
+            GroupRun.group_id,
+            GroupRun.run_id,
+            GroupRun.status,
+            GroupRun.created_at,
+            GroupRun.completed_at,
+            func.row_number()
+            .over(partition_by=GroupRun.group_id, order_by=[col(GroupRun.created_at).desc(), col(GroupRun.id).desc()])
+            .label("rn"),
+        )
+        .where(col(GroupRun.group_id).in_(group_ids))
+        .subquery()
+    )
+    latest_runs = {r.group_id: r for r in (await db.execute(select(ranked_runs).where(ranked_runs.c.rn == 1))).all()}
+
+    summaries: list[GroupSummary] = []
+    for grp in groups:
+        sources: list[SourceSummary] = []
+        for source_type, value in group_sources(grp):
+            row = by_source.get((grp.group_id, source_type, value))
+            if row is None:
+                sources.append(SourceSummary(source_type=source_type, source_value=value))  # type: ignore[arg-type]
+                continue
+            t = tallies.get(row.session_id, {"counts": {}, "started": None, "progress": None})
+            counts = SessionTargetCounts(**t["counts"])
+            sources.append(
+                SourceSummary(
+                    source_type=source_type,  # type: ignore[arg-type]
+                    source_value=value,
+                    session_id=row.session_id,
+                    run_id=row.group_run_id,
+                    status=row.status,
+                    reason=row.reason,
+                    terminal=row.status in SESSION_TERMINAL_STATUSES,
+                    counts=counts,
+                    total=sum(t["counts"].values()),
+                    created_at=row.created_at,
+                    started_at=t["started"],
+                    last_progress_at=t["progress"],
+                    completed_at=row.completed_at,
+                )
+            )
+        run = latest_runs.get(grp.group_id)
+        summaries.append(
+            GroupSummary(
+                group_id=grp.group_id,
+                external_key=grp.external_key,
+                name=grp.name,
+                terminal=not any(s.status in SESSION_ACTIVE_STATUSES for s in sources),
+                latest_run=(
+                    GroupRunBrief(
+                        run_id=run.run_id, status=run.status, created_at=run.created_at, completed_at=run.completed_at
+                    )
+                    if run
+                    else None
+                ),
+                sources=sources,
+            )
+        )
+    return summaries
 
 
 # ---------------------------------------------------------------------------

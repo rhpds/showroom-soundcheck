@@ -16,7 +16,7 @@ from .database import async_session_factory
 from .routes import check, groups, health, sessions, workshops
 from .services import babylon_client, session_service
 from .services.workshop_service import start_background_refresh, stop_background_refresh
-from .worker import checks_queue, orchestration_queue
+from .worker import checks_queue, orchestration_queue, priority_checks_queue
 
 
 def _configure_logging() -> None:
@@ -53,12 +53,13 @@ async def lifespan(app: FastAPI):
     await babylon_client._default_manager.init_clients_async()
     await orchestration_queue.connect()
     await checks_queue.connect()
+    await priority_checks_queue.connect()
     await session_service.cleanup_stale_sessions(async_session_factory)
     await start_background_refresh()
     logger.info("Soundcheck API started")
     yield
     await stop_background_refresh()
-    for q in (orchestration_queue, checks_queue):
+    for q in (orchestration_queue, checks_queue, priority_checks_queue):
         try:
             await q.disconnect()
         except Exception:

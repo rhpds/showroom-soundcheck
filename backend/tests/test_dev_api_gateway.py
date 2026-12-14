@@ -33,6 +33,10 @@ DEFAULT_RULES = [
     ("POST", ("api", "sessions")),
     ("GET", ("api", "sessions", "{session_id}")),
     ("GET", ("api", "sessions", "{session_id}", "summary")),
+    ("PUT", ("api", "groups", "by-key", "{external_key}")),
+    ("POST", ("api", "groups", "{group_id}", "runs")),
+    ("GET", ("api", "groups", "{group_id}", "summary")),
+    ("GET", ("api", "groups", "summaries")),
 ]
 
 
@@ -134,10 +138,14 @@ class TestPathScoping:
             ("POST", "/api/sessions"),
             ("GET", "/api/sessions/abc123"),
             ("GET", "/api/sessions/abc123/summary"),
+            ("PUT", "/api/groups/by-key/labagator-e12-2027-02-09-0900-1100"),
+            ("POST", "/api/groups/g1/runs"),
+            ("GET", "/api/groups/g1/summary"),
+            ("GET", "/api/groups/summaries"),
         ],
     )
     async def test_allowlisted_endpoints_forwarded(self, upstream: Upstream, method: str, path: str) -> None:
-        """The four endpoints a CI health gate needs, and only those."""
+        """The endpoints a CI gate and a group scheduler need, and only those."""
         async with client() as c:
             resp = await c.request(method, path, headers={"X-API-Key": DEV_KEY})
         assert resp.status_code == 200
@@ -177,6 +185,23 @@ class TestMethodScoping:
             ("DELETE", "/api/health"),
             ("POST", "/api/groups"),
             ("DELETE", "/api/groups/g1"),
+            # The rest of the /api/groups surface stays closed even though four
+            # of its routes are open: each of these is one segment or one verb
+            # away from an allowlisted rule.
+            ("DELETE", "/api/groups/g1/summary"),
+            ("DELETE", "/api/groups/by-key/k1"),
+            ("GET", "/api/groups/by-key/k1"),  # only PUT is open
+            ("PATCH", "/api/groups/g1/name"),
+            ("PATCH", "/api/groups/g1/pin"),
+            ("POST", "/api/groups/g1/run"),  # singular: the unkeyed UI route
+            ("POST", "/api/groups/g1/run-source"),
+            ("POST", "/api/groups/g1/sources"),
+            ("DELETE", "/api/groups/g1/sources/pool/p1"),
+            ("POST", "/api/groups/g1/sync-metadata"),
+            ("PUT", "/api/groups/g1/runs"),
+            ("GET", "/api/groups/g1/runs"),
+            ("POST", "/api/groups/summaries"),
+            ("DELETE", "/api/groups/summaries"),
         ],
     )
     async def test_disallowed_methods_404(self, upstream: Upstream, method: str, path: str) -> None:
@@ -339,6 +364,18 @@ class TestForwarding:
             )
         assert dict(upstream.last.url.params) == {"limit": "5", "pinned": "true"}
         assert json.loads(upstream.last.read()) == {"guids": ["abc12"]}
+
+    async def test_repeated_query_params_are_all_forwarded(self, upstream: Upstream) -> None:
+        """`GET /api/groups/summaries?external_keys=a&external_keys=b` is the one
+        allowlisted route that takes a list. Forwarding the QueryParams mapping
+        collapses it to the last value, so the backend saw only `b` and the
+        caller silently got a partial result."""
+        async with client() as c:
+            await c.get(
+                "/api/groups/summaries?external_keys=a&external_keys=b&external_keys=c",
+                headers={"X-API-Key": DEV_KEY},
+            )
+        assert upstream.last.url.params.get_list("external_keys") == ["a", "b", "c"]
 
     async def test_upstream_status_and_body_returned(self, monkeypatch: pytest.MonkeyPatch) -> None:
         up = Upstream(httpx.Response(201, json={"session_id": "s1"}))

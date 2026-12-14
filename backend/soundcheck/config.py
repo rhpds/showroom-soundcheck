@@ -126,6 +126,9 @@ class Settings(BaseSettings):
 
     # -- Concurrency / pool tuning -----------------------------------------
     check_concurrency: int = 20
+    # Slots on the priority checks queue (see worker.py). Small on purpose: it
+    # only carries re-runs that must not wait behind a window run.
+    priority_check_concurrency: int = 5
     orchestration_concurrency: int = 10
     db_pool_size: int = 10
     db_max_overflow: int = 20
@@ -150,6 +153,7 @@ class Settings(BaseSettings):
 
     _POSITIVE_INT_DEFAULTS: ClassVar[dict[str, int]] = {
         "check_concurrency": 20,
+        "priority_check_concurrency": 5,
         "orchestration_concurrency": 10,
         "db_pool_size": 10,
         "db_max_overflow": 20,
@@ -162,6 +166,7 @@ class Settings(BaseSettings):
 
     @field_validator(
         "check_concurrency",
+        "priority_check_concurrency",
         "orchestration_concurrency",
         "db_pool_size",
         "db_max_overflow",
@@ -241,21 +246,32 @@ class Settings(BaseSettings):
     # step. Closed by default is the property worth having here -- exposing a
     # new endpoint should be a deliberate config change someone signs off.
     #
-    # The default is exactly what a CI health gate needs:
-    #   GET  /api/health                      backend readiness preflight
-    #   POST /api/sessions                    create a check session
-    #   GET  /api/sessions/{id}               full detail (failure reporting)
-    #   GET  /api/sessions/{id}/summary       the polling endpoint
+    # The default is what a CI health gate needs, plus the four group routes a
+    # scheduler (Labagator QA3) needs to run a set of showrooms and read back one
+    # verdict:
+    #   GET  /api/health                         backend readiness preflight
+    #   POST /api/sessions                       create a check session
+    #   GET  /api/sessions/{id}                  full detail (failure reporting)
+    #   GET  /api/sessions/{id}/summary          the polling endpoint
+    #   PUT  /api/groups/by-key/{key}            create/reconcile a keyed group
+    #   POST /api/groups/{id}/runs               start a run (all or some sources)
+    #   GET  /api/groups/{id}/summary            per-source verdicts, for polling
+    #   GET  /api/groups/summaries               the same, for several keyed groups
     #
-    # Notably absent: every DELETE/PATCH, the whole /api/groups surface,
-    # GET /api/sessions (lists every session in the system), /api/workshops
-    # and /api/config/clusters (live multi-cluster Babylon state).
+    # Notably absent: every DELETE/PATCH, the rest of /api/groups (list, detail,
+    # rename, pin, add/remove source, delete), GET /api/sessions (lists every
+    # session in the system), /api/workshops and /api/config/clusters
+    # (live multi-cluster Babylon state).
     developer_api_endpoints: CommaSeparatedListFiltered = Field(
         default_factory=lambda: [
             "GET:/api/health",
             "POST:/api/sessions",
             "GET:/api/sessions/{session_id}",
             "GET:/api/sessions/{session_id}/summary",
+            "PUT:/api/groups/by-key/{external_key}",
+            "POST:/api/groups/{group_id}/runs",
+            "GET:/api/groups/{group_id}/summary",
+            "GET:/api/groups/summaries",
         ]
     )
     # Where dev_api_gateway.py forwards allowed requests. Mirrors the env var
@@ -390,6 +406,7 @@ settings = Settings()
 # re-exporting them here so those call sites don't need to change.
 # ---------------------------------------------------------------------------
 CHECK_CONCURRENCY = settings.check_concurrency
+PRIORITY_CHECK_CONCURRENCY = settings.priority_check_concurrency
 ORCHESTRATION_CONCURRENCY = settings.orchestration_concurrency
 DB_POOL_SIZE = settings.db_pool_size
 DB_MAX_OVERFLOW = settings.db_max_overflow

@@ -27,6 +27,7 @@ backend ──┬──→ postgres :5432  (session/group/check data)
 
 orchestration-worker ──→ redis + postgres  (fan-out session/group orchestration)
 check-worker ──────────→ redis + postgres  (individual health checks)
+priority-check-worker ─→ redis + postgres  (checks for priority=high runs, own queue)
 ```
 
 `NetworkPolicy` enforces that the backend is reachable *only* from `frontend`
@@ -102,6 +103,7 @@ Shared by the backend and both workers:
 |---------------------------|---------|----------------------------------------------|
 | REDIS_URL                 | redis://redis:6379 | Redis connection URL (SAQ queue broker) |
 | CHECK_CONCURRENCY         | 20      | Concurrent health checks per check-worker    |
+| PRIORITY_CHECK_CONCURRENCY | 5      | Concurrent health checks per priority-check-worker |
 | STALE_SESSION_IDLE_MINUTES | 10     | Sweep fails active sessions after this long with no check progress anywhere |
 | STALE_SESSION_MAX_MINUTES | 120     | Sweep fails any active session older than this, regardless of progress |
 | ORCHESTRATION_CONCURRENCY | 10      | Concurrent orchestration tasks per worker    |
@@ -133,6 +135,10 @@ oc set image deployment/showroom-soundcheck-check-worker \
   worker=quay.io/rhpds/showroom-soundcheck-backend:v2.1.0 \
   -n showroom-soundcheck
 
+oc set image deployment/showroom-soundcheck-priority-check-worker \
+  worker=quay.io/rhpds/showroom-soundcheck-backend:v2.1.0 \
+  -n showroom-soundcheck
+
 # Frontend
 oc set image deployment/showroom-soundcheck-frontend \
   frontend=quay.io/rhpds/showroom-soundcheck-frontend:v2.1.0 \
@@ -158,7 +164,7 @@ oc set image deployment/showroom-soundcheck-frontend \
 | `app-service.yaml`          | Service (backend HTTP)                     |
 | `frontend-deployment.yaml`  | Deployment (SvelteKit frontend)            |
 | `frontend-service.yaml`     | Service (frontend HTTP)                    |
-| `worker-deployment.yaml`    | Deployments (orchestration + check workers)|
+| `worker-deployment.yaml`    | Deployments (orchestration, check and priority-check workers)|
 | `dev-api-gateway-deployment.yaml` | Deployment (developer-API gateway, same backend image, different command) |
 | `dev-api-gateway-service.yaml`  | Service (gateway port 8001)           |
 | `oauth-proxy-deployment.yaml` | Deployment (OAuth proxy)                 |
@@ -280,7 +286,7 @@ applies.
 ### The exposed contract
 
 `DEVELOPER_API_ENDPOINTS` is an **exact, method-aware allowlist**, not a set
-of path prefixes. A developer key reaches these four endpoints and nothing
+of path prefixes. A developer key reaches these eight endpoints and nothing
 else:
 
 | Method | Path | Purpose |
@@ -289,6 +295,10 @@ else:
 | `POST` | `/api/sessions` | create a check session |
 | `GET` | `/api/sessions/{session_id}` | full detail, for failure reporting |
 | `GET` | `/api/sessions/{session_id}/summary` | the polling endpoint |
+| `PUT` | `/api/groups/by-key/{external_key}` | create or reconcile a keyed group (idempotent; the body is the full desired source set) |
+| `POST` | `/api/groups/{group_id}/runs` | start one run over all or some sources; returns `202` + `run_id`; `priority` `normal`\|`high` |
+| `GET` | `/api/groups/{group_id}/summary` | per-source verdict of the newest sessions, for polling |
+| `GET` | `/api/groups/summaries?external_keys=...` | the same for up to 100 keyed groups |
 
 Deliberately **not** exposed, despite living under the same paths:
 
@@ -300,7 +310,7 @@ Deliberately **not** exposed, despite living under the same paths:
 | `GET` | `/api/sessions` | lists **every** session in the system |
 | `GET` | `/api/sessions/{id}/stream` | SSE; see the polling guidance below |
 | `GET` | `/api/sessions/stream/status`, `/api/groups/stream/status` | multiplexed SSE for the UI's list pages. Kept to two path segments so the `{session_id}` rule above can never match it |
-| *(all)* | `/api/groups/...` | create/delete/mutate groups |
+| *(others)* | `/api/groups/...` | list, detail, rename, pin, add/remove source, delete, `run`, `run-source`, `sync-metadata`: UI operations. Only the four routes above are open, and `PUT` only for groups that carry an external key |
 | `GET` | `/api/workshops`, `/api/config/clusters` | live multi-cluster Babylon state |
 
 **Matching rules.** Paths compare segment by segment. A `{name}` segment
@@ -458,7 +468,7 @@ hostname isn't in this deployment's allowlist.
 ## Workers
 
 The app uses [SAQ](https://github.com/tobymao/saq) (Simple Async Queue) backed
-by Redis for background task processing. Two worker deployments handle different
+by Redis for background task processing. Three worker deployments handle different
 workloads:
 
 **orchestration-worker** — Coordinates group runs and session fan-out. Low CPU,
@@ -467,5 +477,17 @@ needs access to Babylon kubeconfigs for metadata resolution.
 **check-worker** — Executes individual HTTP health checks. Higher concurrency,
 network-bound. Does not need kubeconfig access.
 
-Both workers use the same backend container image — only the entrypoint
+**priority-check-worker** — Runs the same `check_target` task from a second queue,
+`checks-priority`. SAQ has no job priority and `checks` is one FIFO, so a run of
+hundreds of targets (each broken showroom holds a slot for `QA_HEALTHCHECK_TIMEOUT`)
+would make a one-workshop re-run wait behind it. Runs started with
+`POST /api/groups/{id}/runs` and `priority: "high"` use this queue instead.
+Low concurrency (`PRIORITY_CHECK_CONCURRENCY`, default 5). It needs a NetworkPolicy
+rule to Redis and Postgres like the other workers (already in `networkpolicy.yaml`).
+Until it is deployed, `priority: "high"` jobs sit unprocessed, so deploy it
+**before** a client starts sending that value. The orchestration queue is still
+shared, so a priority run's session setup queues behind other sessions' setup jobs
+(cheap and quick, but not free).
+
+All workers use the same backend container image — only the entrypoint
 command differs.

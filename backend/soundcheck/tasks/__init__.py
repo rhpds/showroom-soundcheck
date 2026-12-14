@@ -14,3 +14,4 @@ class TaskContext(TypedDict, total=False):
     redis: Redis
     orchestration_queue: Queue
     checks_queue: Queue
+    priority_checks_queue: Queue

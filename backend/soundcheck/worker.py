@@ -1,6 +1,6 @@
 """SAQ worker configuration.
 
-Defines the two queues (orchestration + checks), lifecycle hooks,
+Defines the three queues (orchestration, checks, checks-priority), lifecycle hooks,
 and settings dicts consumed by the ``saq`` CLI. Task functions live
 in the ``tasks`` subpackage.
 """
@@ -11,7 +11,7 @@ import redis.asyncio as aioredis
 from saq import CronJob
 from saq.queue.redis import RedisQueue
 
-from .config import CHECK_CONCURRENCY, LOG_FORMAT, ORCHESTRATION_CONCURRENCY, REDIS_URL
+from .config import CHECK_CONCURRENCY, LOG_FORMAT, ORCHESTRATION_CONCURRENCY, PRIORITY_CHECK_CONCURRENCY, REDIS_URL
 from .database import async_session_factory
 from .services import babylon_client
 from .tasks.checks import check_target
@@ -48,7 +48,13 @@ _configure_worker_logging()
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Two separate queues
+# Separate queues
+#
+# `checks` is one FIFO, so a window-sized run (hundreds of targets, each broken
+# showroom holding a slot for QA_HEALTHCHECK_TIMEOUT) makes everything queued
+# behind it wait. SAQ has no job priority, so a small re-run that must not wait
+# goes to `checks-priority`, a second queue with its own worker and Deployment.
+# Same task function, same DB; only who drains it differs.
 # ---------------------------------------------------------------------------
 
 _REDIS_KWARGS = {
@@ -61,6 +67,7 @@ _REDIS_KWARGS = {
 
 orchestration_queue = RedisQueue(aioredis.from_url(REDIS_URL, **_REDIS_KWARGS), name="orchestration")
 checks_queue = RedisQueue(aioredis.from_url(REDIS_URL, **_REDIS_KWARGS), name="checks")
+priority_checks_queue = RedisQueue(aioredis.from_url(REDIS_URL, **_REDIS_KWARGS), name="checks-priority")
 
 queue = orchestration_queue
 
@@ -86,6 +93,7 @@ async def _orchestration_startup(ctx) -> None:
     ctx["redis"] = orchestration_queue.redis
     ctx["orchestration_queue"] = orchestration_queue
     ctx["checks_queue"] = checks_queue
+    ctx["priority_checks_queue"] = priority_checks_queue
     logger.info(
         "Orchestration worker ready — redis=%s, concurrency=%d",
         _safe_redis_url(),
@@ -112,6 +120,20 @@ async def _check_shutdown(ctx) -> None:
     logger.info("SAQ check worker shut down")
 
 
+async def _priority_check_startup(ctx) -> None:
+    ctx["session_factory"] = async_session_factory
+    ctx["redis"] = priority_checks_queue.redis
+    logger.info(
+        "Priority check worker ready — redis=%s, concurrency=%d",
+        _safe_redis_url(),
+        PRIORITY_CHECK_CONCURRENCY,
+    )
+
+
+async def _priority_check_shutdown(ctx) -> None:
+    logger.info("SAQ priority check worker shut down")
+
+
 # ---------------------------------------------------------------------------
 # SAQ settings dicts
 # ---------------------------------------------------------------------------
@@ -131,4 +153,12 @@ check_settings = {
     "concurrency": CHECK_CONCURRENCY,
     "startup": _check_startup,
     "shutdown": _check_shutdown,
+}
+
+priority_check_settings = {
+    "queue": priority_checks_queue,
+    "functions": [check_target],
+    "concurrency": PRIORITY_CHECK_CONCURRENCY,
+    "startup": _priority_check_startup,
+    "shutdown": _priority_check_shutdown,
 }
