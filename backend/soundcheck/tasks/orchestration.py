@@ -28,16 +28,18 @@ logger = logging.getLogger(__name__)
 
 
 async def run_session_checks(
-    ctx: TaskContext, *, session_id: str, request_id: str = "", priority: str = "normal"
+    ctx: TaskContext, *, session_id: str, request_id: str = "", run_priority: str = "normal"
 ) -> None:
     """Resolve targets and fan out check jobs for a single session.
 
-    ``priority="high"`` sends the leaf checks to the priority checks queue, so a
-    small re-run is not stuck behind a window-sized run on the normal one.
+    ``run_priority="high"`` sends the leaf checks to the priority checks queue, so a
+    small re-run is not stuck behind a window-sized run on the normal one. The name
+    must not be ``priority``: that is a SAQ ``Job`` field, so ``enqueue(priority=...)``
+    would set the job's own attribute and the task would never receive it.
     """
     session_factory = ctx["session_factory"]
     redis = ctx["redis"]
-    checks_queue = ctx["priority_checks_queue"] if priority == "high" else ctx["checks_queue"]
+    checks_queue = ctx["priority_checks_queue"] if run_priority == "high" else ctx["checks_queue"]
     _rid = request_id or session_id
 
     if not await mark_session_queued(session_factory, session_id):

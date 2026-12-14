@@ -364,7 +364,7 @@ class TestRunRoute:
                 "name": "run_session_checks",
                 "session_id": "s0",
                 "request_id": "req-1",
-                "priority": "high",
+                "run_priority": "high",
                 "timeout": 900,
             }
         ]
@@ -854,8 +854,20 @@ class TestPriorityQueue:
         assert fanout["queue"] == "normal-queue"
 
     async def test_high_priority_uses_the_priority_queue(self, fanout: dict) -> None:
-        await orchestration.run_session_checks(self.ctx(), session_id="s1", priority="high")
+        await orchestration.run_session_checks(self.ctx(), session_id="s1", run_priority="high")
         assert fanout["queue"] == "priority-queue"
+
+    def test_the_enqueue_kwarg_does_not_collide_with_a_saq_job_field(self) -> None:
+        """Regression. The kwarg was once named `priority`, which is a field on
+        saq.Job: enqueue() put the value on the job itself and never passed it to
+        the task, so every "high" run silently used the normal queue. Fake queues
+        cannot see this; only SAQ's own field list can."""
+        from saq.job import Job
+
+        assert "priority" in Job.__dataclass_fields__, "if SAQ drops this field the rename is merely harmless"
+        params = inspect.signature(orchestration.run_session_checks).parameters
+        task_kwargs = {n for n in params if n != "ctx"}
+        assert not task_kwargs & set(Job.__dataclass_fields__), task_kwargs & set(Job.__dataclass_fields__)
 
     def test_it_is_a_separate_queue_drained_by_its_own_worker(self) -> None:
         """Same task, different queue: sharing the name would put priority jobs

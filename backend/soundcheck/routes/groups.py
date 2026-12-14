@@ -444,7 +444,9 @@ async def create_group_run(group_id: str, body: GroupRunRequest, request: Reques
                 "run_session_checks",
                 session_id=sid,
                 request_id=request.state.request_id,
-                priority=body.priority,
+                # Not "priority": that is a field on SAQ's Job, so enqueue() would set
+                # the job's own attribute and never pass it to the task.
+                run_priority=body.priority,
                 timeout=900,
             )
     except Exception as exc:
