@@ -9,7 +9,10 @@ metadata:
     app.kubernetes.io/part-of: showroom-soundcheck
 data:
   REDIS_URL: "redis://redis:6379"
-  CHECK_CONCURRENCY: "20"
+  # Concurrent health checks on the check-worker. Raised 20 -> 50 in prod
+  # (2026-12-17): a 700-target backlog sat behind 20 slots. Memory (512Mi limit)
+  # and the DB pool are not the limit; DB use is short writes only.
+  CHECK_CONCURRENCY: "50"
   # Slots on the checks-priority queue (priority-check-worker): re-runs that must
   # not wait behind a window-sized run.
   PRIORITY_CHECK_CONCURRENCY: "5"

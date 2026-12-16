@@ -175,6 +175,11 @@ Route URLs:
 
 ### Current state
 
+- **Check concurrency**: `CHECK_CONCURRENCY=50` (was 20), set 2026-12-17 in
+  `deploy/app-configmap.yaml`. Priority worker 5, orchestration 10. The check
+  worker reads it at start: restart it after changing the ConfigMap, and only
+  when no sessions are running (in-flight checks are lost).
+
 - **Latest deployed**: v1.10.0 (backend + frontend), 2026-12-16. Was v1.8.1.
 - **Namespace**: `showroom-soundcheck`, copied from `-dev` roughly 2026-11-20
 - **Cluster**: `api.ocpv-infra01.dal12.infra.demo.redhat.com:6443` (same

@@ -102,7 +102,7 @@ Shared by the backend and both workers:
 | Key                       | Default | Description                                  |
 |---------------------------|---------|----------------------------------------------|
 | REDIS_URL                 | redis://redis:6379 | Redis connection URL (SAQ queue broker) |
-| CHECK_CONCURRENCY         | 20      | Concurrent health checks per check-worker    |
+| CHECK_CONCURRENCY         | 50 (code default 20) | Concurrent health checks per check-worker |
 | PRIORITY_CHECK_CONCURRENCY | 5      | Concurrent health checks per priority-check-worker |
 | STALE_SESSION_IDLE_MINUTES | 10     | Sweep fails active sessions after this long with no check progress anywhere |
 | STALE_SESSION_MAX_MINUTES | 120     | Sweep fails any active session older than this, regardless of progress |
