@@ -267,6 +267,122 @@ class GroupRename(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Keyed groups, runs and summaries (QA3 / machine clients)
+# ---------------------------------------------------------------------------
+
+SourceType = Literal["rc_guid", "workshop_guid", "pool"]
+RunPriority = Literal["normal", "high"]
+
+
+class GroupUpsert(BaseModel):
+    """PUT /api/groups/by-key/{external_key} request body.
+
+    The full desired definition: sources not listed are removed from the group.
+    Same limits as GroupCreate (100 per list).
+    """
+
+    name: str = Field(max_length=255)
+    guids: list[IdentifierStr] = Field(default=[], max_length=100)
+    workshop_guids: list[IdentifierStr] = Field(default=[], max_length=100)
+    resource_pools: list[IdentifierStr] = Field(default=[], max_length=100)
+    babylon_cluster: str = Field(default="", max_length=255)
+
+
+class GroupUpsertResponse(BaseModel):
+    """Result of PUT /api/groups/by-key/{external_key}."""
+
+    group_id: str
+    external_key: str
+    name: str
+    created: bool
+    sources_changed: bool
+    source_count: int
+
+
+class RunSource(BaseModel):
+    source_type: SourceType
+    source_value: IdentifierStr
+
+
+class GroupRunRequest(BaseModel):
+    """POST /api/groups/{group_id}/runs request body.
+
+    ``sources`` omitted runs every source of the group; an explicit list runs
+    just those, each of which must currently belong to the group. An empty
+    list is rejected rather than read as "all", so a caller whose selection
+    came out empty cannot accidentally run everything.
+
+    ``priority="high"`` sends the checks to the priority queue, so a small
+    re-run does not wait behind a window-sized run on the normal queue.
+    """
+
+    sources: list[RunSource] | None = Field(default=None, max_length=100)
+    priority: RunPriority = "normal"
+
+
+class GroupRunAccepted(BaseModel):
+    """202 body for POST /api/groups/{group_id}/runs."""
+
+    run_id: str
+    group_id: str
+    session_count: int
+    priority: RunPriority
+
+
+class SourceSummary(BaseModel):
+    """One group source and the verdict of its newest session.
+
+    ``session_id`` and the fields below it are null for a source that has never
+    been run: that is the "not run" state, distinct from any verdict.
+
+    ``last_progress_at`` is the newest target start or finish in the session.
+    It is the same expression the stale-session sweep uses to decide a run is
+    alive, so a client's "may be stuck" hint and the sweep agree.
+    """
+
+    source_type: SourceType
+    source_value: str
+    session_id: str | None = None
+    run_id: str | None = None
+    status: str | None = None
+    reason: SessionReason | None = None
+    terminal: bool = False
+    counts: SessionTargetCounts = Field(default_factory=SessionTargetCounts)
+    total: int = 0
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    last_progress_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class GroupRunBrief(BaseModel):
+    run_id: str
+    status: str
+    created_at: datetime
+    completed_at: datetime | None
+
+
+class GroupSummary(BaseModel):
+    """Fixed-size verdict for a group: one entry per current source.
+
+    ``terminal`` is true when no source's newest session is still pending,
+    queued or running. Sources that never ran do not hold it open.
+    """
+
+    group_id: str
+    external_key: str | None
+    name: str
+    terminal: bool
+    latest_run: GroupRunBrief | None
+    sources: list[SourceSummary]
+
+
+class GroupSummariesResponse(BaseModel):
+    summaries: list[GroupSummary]
+    not_found: list[str]
+
+
+# ---------------------------------------------------------------------------
 # Deep-link / check redirect
 # ---------------------------------------------------------------------------
 

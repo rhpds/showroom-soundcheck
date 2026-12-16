@@ -13,10 +13,17 @@ import logging
 import os
 from typing import Annotated, Any, ClassVar
 
-from pydantic import BeforeValidator, Field, ValidationInfo, field_validator
+from pydantic import BeforeValidator, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 logger = logging.getLogger(__name__)
+
+# SAQ job timeout for one `check_target` job. A job older than this has been
+# cancelled (or its worker is gone), so the stale sweep can treat a target still
+# `running` past it as dead. Used by tasks/orchestration.py when enqueueing, by
+# the idle-limit floor below, and by session_service's dead-target rule: keep
+# them on this one value or they drift apart.
+CHECK_JOB_TIMEOUT_SECONDS = 300
 
 
 # ---------------------------------------------------------------------------
@@ -119,31 +126,55 @@ class Settings(BaseSettings):
 
     # -- Concurrency / pool tuning -----------------------------------------
     check_concurrency: int = 20
+    # Slots on the priority checks queue (see worker.py). Small on purpose: it
+    # only carries re-runs that must not wait behind a window run.
+    priority_check_concurrency: int = 5
     orchestration_concurrency: int = 10
     db_pool_size: int = 10
     db_max_overflow: int = 20
     db_pool_recycle: int = 3600
     max_sse_connections: int = 200
     qa_healthcheck_timeout: int = 90
+    # Stale-session sweep. A session is swept when nothing has started or
+    # finished across *all* active sessions for `stale_session_idle_minutes`
+    # (workers are dead or the job was lost), or when it is older than
+    # `stale_session_max_minutes` whatever else is happening (the ceiling for a
+    # lost job sitting next to a busy, unrelated run). A target that is still
+    # `running` well past the job timeout is handled separately and sooner (see
+    # session_service.fail_dead_targets), so the ceiling only has to cover jobs
+    # that vanished while still queued. See session_service.is_session_stale.
+    stale_session_idle_minutes: int = 10
+    stale_session_max_minutes: int = 120
+
+    # `check_target` is enqueued with CHECK_JOB_TIMEOUT_SECONDS. A worker slot
+    # can go that long between a start and a finish, so an idle limit at or
+    # below it would sweep a run whose workers are all busy.
+    _CHECK_JOB_TIMEOUT_SECONDS: ClassVar[int] = CHECK_JOB_TIMEOUT_SECONDS
 
     _POSITIVE_INT_DEFAULTS: ClassVar[dict[str, int]] = {
         "check_concurrency": 20,
+        "priority_check_concurrency": 5,
         "orchestration_concurrency": 10,
         "db_pool_size": 10,
         "db_max_overflow": 20,
         "db_pool_recycle": 3600,
         "max_sse_connections": 200,
         "qa_healthcheck_timeout": 90,
+        "stale_session_idle_minutes": 10,
+        "stale_session_max_minutes": 120,
     }
 
     @field_validator(
         "check_concurrency",
+        "priority_check_concurrency",
         "orchestration_concurrency",
         "db_pool_size",
         "db_max_overflow",
         "db_pool_recycle",
         "max_sse_connections",
         "qa_healthcheck_timeout",
+        "stale_session_idle_minutes",
+        "stale_session_max_minutes",
         mode="before",
     )
     @classmethod
@@ -160,6 +191,33 @@ class Settings(BaseSettings):
         except (TypeError, ValueError):
             return default
         return max(value, 1)
+
+    @model_validator(mode="after")
+    def _enforce_stale_session_limits(self) -> "Settings":
+        """Keep the two sweep limits consistent with each other and with the job timeout.
+
+        Clamped rather than rejected, matching ``_coerce_positive_int``: a bad
+        value must not stop the API starting, but it must not silently turn the
+        sweep back into one that kills healthy runs either.
+        """
+        floor = self._CHECK_JOB_TIMEOUT_SECONDS // 60 + 1
+        if self.stale_session_idle_minutes < floor:
+            logger.warning(
+                "STALE_SESSION_IDLE_MINUTES=%d is not above the %ds check job timeout; using %d",
+                self.stale_session_idle_minutes,
+                self._CHECK_JOB_TIMEOUT_SECONDS,
+                floor,
+            )
+            self.stale_session_idle_minutes = floor
+        if self.stale_session_max_minutes < self.stale_session_idle_minutes:
+            logger.warning(
+                "STALE_SESSION_MAX_MINUTES=%d is below STALE_SESSION_IDLE_MINUTES=%d; using %d",
+                self.stale_session_max_minutes,
+                self.stale_session_idle_minutes,
+                self.stale_session_idle_minutes,
+            )
+            self.stale_session_max_minutes = self.stale_session_idle_minutes
+        return self
 
     # -- HTTP / API ----------------------------------------------------------
     verify_ssl: bool = True
@@ -188,21 +246,32 @@ class Settings(BaseSettings):
     # step. Closed by default is the property worth having here -- exposing a
     # new endpoint should be a deliberate config change someone signs off.
     #
-    # The default is exactly what a CI health gate needs:
-    #   GET  /api/health                      backend readiness preflight
-    #   POST /api/sessions                    create a check session
-    #   GET  /api/sessions/{id}               full detail (failure reporting)
-    #   GET  /api/sessions/{id}/summary       the polling endpoint
+    # The default is what a CI health gate needs, plus the four group routes a
+    # scheduler (Labagator QA3) needs to run a set of showrooms and read back one
+    # verdict:
+    #   GET  /api/health                         backend readiness preflight
+    #   POST /api/sessions                       create a check session
+    #   GET  /api/sessions/{id}                  full detail (failure reporting)
+    #   GET  /api/sessions/{id}/summary          the polling endpoint
+    #   PUT  /api/groups/by-key/{key}            create/reconcile a keyed group
+    #   POST /api/groups/{id}/runs               start a run (all or some sources)
+    #   GET  /api/groups/{id}/summary            per-source verdicts, for polling
+    #   GET  /api/groups/summaries               the same, for several keyed groups
     #
-    # Notably absent: every DELETE/PATCH, the whole /api/groups surface,
-    # GET /api/sessions (lists every session in the system), /api/workshops
-    # and /api/config/clusters (live multi-cluster Babylon state).
+    # Notably absent: every DELETE/PATCH, the rest of /api/groups (list, detail,
+    # rename, pin, add/remove source, delete), GET /api/sessions (lists every
+    # session in the system), /api/workshops and /api/config/clusters
+    # (live multi-cluster Babylon state).
     developer_api_endpoints: CommaSeparatedListFiltered = Field(
         default_factory=lambda: [
             "GET:/api/health",
             "POST:/api/sessions",
             "GET:/api/sessions/{session_id}",
             "GET:/api/sessions/{session_id}/summary",
+            "PUT:/api/groups/by-key/{external_key}",
+            "POST:/api/groups/{group_id}/runs",
+            "GET:/api/groups/{group_id}/summary",
+            "GET:/api/groups/summaries",
         ]
     )
     # Where dev_api_gateway.py forwards allowed requests. Mirrors the env var
@@ -337,6 +406,7 @@ settings = Settings()
 # re-exporting them here so those call sites don't need to change.
 # ---------------------------------------------------------------------------
 CHECK_CONCURRENCY = settings.check_concurrency
+PRIORITY_CHECK_CONCURRENCY = settings.priority_check_concurrency
 ORCHESTRATION_CONCURRENCY = settings.orchestration_concurrency
 DB_POOL_SIZE = settings.db_pool_size
 DB_MAX_OVERFLOW = settings.db_max_overflow
@@ -355,6 +425,8 @@ REDIS_URL = settings.redis_url
 ENABLE_DOCS = settings.enable_docs
 MAX_SSE_CONNECTIONS = settings.max_sse_connections
 QA_HEALTHCHECK_TIMEOUT = settings.qa_healthcheck_timeout
+STALE_SESSION_IDLE_MINUTES = settings.stale_session_idle_minutes
+STALE_SESSION_MAX_MINUTES = settings.stale_session_max_minutes
 DEMO_TEAM_EMAILS = settings.demo_team_emails
 ENVIRONMENT = settings.environment
 

@@ -55,6 +55,10 @@ class ResolvedEntry(TypedDict, total=False):
     provision_status: str
     resolved_cluster: str
     resolution_error: str
+    # Informational, not a failure: the parent object was found but has nothing
+    # to check yet (e.g. a scheduled Workshop). Kept apart from
+    # ``resolution_error`` so it never gets the "resolution failed" prefix.
+    resolution_note: str
 
 
 class ResolutionContext:
@@ -357,6 +361,53 @@ async def _resolve_rc_map(
     return urls, errors
 
 
+def _parse_iso(value: str) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _workshop_without_instances_entry(ws: dict[str, Any], guid: str) -> ResolvedEntry:
+    """Build a placeholder for a Workshop that exists but has no ResourceClaims.
+
+    A scheduled Workshop has no ``status.resourceClaims`` until its start time,
+    so there is nothing to health-check yet. That is "too early", not "not
+    found", and is reported as such. The start time is read the way
+    ``workshop_service.extract_workshop_item`` does it: ``spec.lifespan.start``,
+    falling back to ``spec.actionSchedule.start`` (not imported from there to
+    avoid a circular import).
+    """
+    meta = ws.get("metadata", {})
+    spec = ws.get("spec", {})
+    ws_name = meta.get("name", "unknown")
+    display = spec.get("displayName") or ws_name
+
+    start_raw = spec.get("lifespan", {}).get("start") or spec.get("actionSchedule", {}).get("start") or ""
+    start_dt = _parse_iso(start_raw)
+
+    if start_dt and start_dt > datetime.now(UTC):
+        provision_status = "scheduled"
+        note = (
+            f"Workshop '{ws_name}' exists and is scheduled to start "
+            f"{start_dt.astimezone(UTC).strftime('%Y-%m-%d %H:%M UTC')}. "
+            "No environments have been provisioned yet, so there is nothing to check."
+        )
+    else:
+        provision_status = "no-instances"
+        note = f"Workshop '{ws_name}' exists but has no provisioned environments yet."
+
+    return {
+        "url": "",
+        "label": f"Workshop found: {display} ({guid})",
+        "provision_status": provision_status,
+        "resolution_note": note,
+    }
+
+
 async def _search_workshops_for_guid(
     cluster: str,
     guid: str,
@@ -391,7 +442,10 @@ async def _search_workshops_for_guid(
             ws_name = ws.get("metadata", {}).get("name", "unknown")
             ws_ns = ws.get("metadata", {}).get("namespace", "")
             rc_map = ws.get("status", {}).get("resourceClaims", {})
-            if not rc_map or not ws_ns:
+            if not ws_ns:
+                continue
+            if not rc_map:
+                urls.append(_workshop_without_instances_entry(ws, guid))
                 continue
 
             logger.info(

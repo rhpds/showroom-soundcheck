@@ -177,7 +177,7 @@ each. The full set:
 | `ok` | every target healthy | n/a |
 | `unhealthy` | reachable but unhealthy/degraded | **no** — real failure |
 | `unresolved` | URL unreachable, or a GUID matched nothing | no |
-| `not_ready` | targets still provisioning — too early, not broken | yes |
+| `not_ready` | targets still provisioning, or the Workshop is scheduled and has no instances yet — too early, not broken | yes |
 | `timed_out` | abandoned mid-run and swept server-side | yes |
 | `null` | not finished yet (`terminal` is `false`) | — |
 
@@ -326,8 +326,11 @@ Full per-target detail belongs in **stdout**, not results.
 
 ### 6.1 Distinguish infrastructure flakes from real failures
 
-A background sweep (`cleanup_stale_sessions`, cron every 5 min) marks any
-session stuck in `queued` or `running` for **>10 minutes** as `failed`. That is
+A background sweep (`cleanup_stale_sessions`, cron every 5 min) marks a
+`pending`, `queued` or `running` session as `failed` when a check job was lost
+(a target still `running` over 6 minutes after it started), when no check has
+made progress for **>10 minutes**, or when the session is older than 120
+minutes. That is
 **not** a health-check failure — the run was abandoned server-side and proved
 nothing.
 

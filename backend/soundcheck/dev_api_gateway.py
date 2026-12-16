@@ -187,7 +187,10 @@ async def proxy(full_path: str, request: Request) -> Response:
     upstream_request = _client.build_request(
         request.method,
         path,
-        params=request.query_params,
+        # multi_items(), not the QueryParams mapping itself: httpx collapses a
+        # mapping to one value per key, so `?external_keys=a&external_keys=b`
+        # reached the backend as just `b`.
+        params=request.query_params.multi_items(),
         headers=upstream_headers,
         content=request.stream(),
     )

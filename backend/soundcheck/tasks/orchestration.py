@@ -5,33 +5,41 @@ immediately. No task ever blocks waiting for siblings or children.
 """
 
 import logging
-import uuid
 
 from sqlmodel import select
 
-from ..models import CheckSession, GroupRun, SessionGroup, SessionTarget
+from ..config import CHECK_JOB_TIMEOUT_SECONDS
+from ..models import CheckSession, SessionTarget
 from ..services.session_service import (
+    SOURCE_TYPES,
     _mark_session_failed,
     _try_finalize_group_run,
     _try_finalize_session,
     cleanup_stale_sessions,
-    create_session,
+    create_run_sessions,
     mark_session_queued,
     resolve_session_targets,
     sync_source_metadata,
 )
-from ..utils import utc_now
 from . import TaskContext
 from .events import clear_metadata_syncing, publish_group_event, publish_session_event
 
 logger = logging.getLogger(__name__)
 
 
-async def run_session_checks(ctx: TaskContext, *, session_id: str, request_id: str = "") -> None:
-    """Resolve targets and fan out check jobs for a single session."""
+async def run_session_checks(
+    ctx: TaskContext, *, session_id: str, request_id: str = "", run_priority: str = "normal"
+) -> None:
+    """Resolve targets and fan out check jobs for a single session.
+
+    ``run_priority="high"`` sends the leaf checks to the priority checks queue, so a
+    small re-run is not stuck behind a window-sized run on the normal one. The name
+    must not be ``priority``: that is a SAQ ``Job`` field, so ``enqueue(priority=...)``
+    would set the job's own attribute and the task would never receive it.
+    """
     session_factory = ctx["session_factory"]
     redis = ctx["redis"]
-    checks_queue = ctx["checks_queue"]
+    checks_queue = ctx["priority_checks_queue"] if run_priority == "high" else ctx["checks_queue"]
     _rid = request_id or session_id
 
     if not await mark_session_queued(session_factory, session_id):
@@ -104,10 +112,31 @@ async def sync_metadata(ctx: TaskContext, *, group_id: str) -> None:
         await clear_metadata_syncing(ctx["redis"], group_id)
 
 
+def _announce_swept_session(redis):
+    """Callback for the sweep: tell open streams a swept session has ended.
+
+    The sweep writes the terminal status straight to the DB, so without this a
+    browser on the session or group page keeps showing it as running until the
+    next reload.
+    """
+
+    async def announce(session_id: str, group_id: str | None) -> None:
+        await publish_session_event(redis, session_id, "session_complete", {"status": "failed"})
+        await publish_group_event(redis, group_id, "group_updated")
+
+    return announce
+
+
 async def sweep_stale_sessions(ctx: TaskContext) -> None:
-    """Periodically mark sessions stuck in 'queued' or 'running' as failed and
-    finalize orphaned group runs. Runs every 5 minutes on the orchestration worker."""
-    count = await cleanup_stale_sessions(ctx["session_factory"], max_age_minutes=10)
+    """Periodically fail abandoned 'pending', 'queued' or 'running' sessions and
+    finalize orphaned group runs. Runs every 5 minutes on the orchestration worker.
+
+    Dead targets are failed first and their sessions finalized; the rest are
+    judged by STALE_SESSION_IDLE_MINUTES / STALE_SESSION_MAX_MINUTES via
+    session_service.is_session_stale."""
+    count = await cleanup_stale_sessions(
+        ctx["session_factory"], on_session_failed=_announce_swept_session(ctx["redis"])
+    )
     if count:
         logger.info("Sweep: cleaned up %d stale session(s)", count)
 
@@ -122,64 +151,7 @@ async def _create_group_sessions(
     group_id: str,
 ) -> tuple[str | None, list[str]]:
     """Create a GroupRun and sessions for all sources in a group."""
-    run_id = str(uuid.uuid4())
-    now = utc_now()
-
-    async with session_factory() as db:
-        grp_result = await db.execute(select(SessionGroup).where(SessionGroup.group_id == group_id))
-        grp = grp_result.scalars().first()
-        if not grp:
-            return None, []
-
-        grp.status = "running"
-        db.add(grp)
-        db.add(GroupRun(run_id=run_id, group_id=group_id, status="running", created_at=now))
-        await db.commit()
-
-        rc_guids = grp.get_guids()
-        ws_guids = grp.get_workshop_guids()
-        pools = grp.get_resource_pools()
-        cluster = grp.babylon_cluster or ""
-
-    session_ids: list[str] = []
-    async with session_factory() as db:
-        for guid in rc_guids:
-            sid = await create_session(
-                db,
-                name=f"RC: {guid}",
-                urls=[],
-                guids=[guid],
-                babylon_cluster=cluster,
-                group_id=group_id,
-                group_run_id=run_id,
-            )
-            session_ids.append(sid)
-        for ws_guid in ws_guids:
-            sid = await create_session(
-                db,
-                name=f"Workshop: {ws_guid}",
-                urls=[],
-                guids=[],
-                workshop_guids=[ws_guid],
-                babylon_cluster=cluster,
-                group_id=group_id,
-                group_run_id=run_id,
-            )
-            session_ids.append(sid)
-        for pool in pools:
-            sid = await create_session(
-                db,
-                name=f"Pool: {pool}",
-                urls=[],
-                guids=[],
-                resource_pools=[pool],
-                babylon_cluster=cluster,
-                group_id=group_id,
-                group_run_id=run_id,
-            )
-            session_ids.append(sid)
-
-    return run_id, session_ids
+    return await create_run_sessions(session_factory, group_id)
 
 
 async def _create_single_source_session(
@@ -189,38 +161,10 @@ async def _create_single_source_session(
     source_value: str,
 ) -> tuple[str | None, str | None]:
     """Create a GroupRun and session for a single source."""
-    run_id = str(uuid.uuid4())
-    now = utc_now()
-
-    async with session_factory() as db:
-        grp_result = await db.execute(select(SessionGroup).where(SessionGroup.group_id == group_id))
-        grp = grp_result.scalars().first()
-        if not grp:
-            return None, None
-
-        grp.status = "running"
-        db.add(grp)
-        db.add(GroupRun(run_id=run_id, group_id=group_id, status="running", created_at=now))
-        await db.commit()
-
-        cluster = grp.babylon_cluster or ""
-
-    kwargs = dict(urls=[], babylon_cluster=cluster, group_id=group_id, group_run_id=run_id)
-    async with session_factory() as db:
-        if source_type == "rc_guid":
-            sid = await create_session(db, name=f"RC: {source_value}", guids=[source_value], **kwargs)
-        elif source_type == "workshop_guid":
-            sid = await create_session(
-                db, name=f"Workshop: {source_value}", guids=[], workshop_guids=[source_value], **kwargs
-            )
-        elif source_type == "pool":
-            sid = await create_session(
-                db, name=f"Pool: {source_value}", guids=[], resource_pools=[source_value], **kwargs
-            )
-        else:
-            return None, None
-
-    return run_id, sid
+    if source_type not in SOURCE_TYPES:
+        return None, None
+    run_id, session_ids = await create_run_sessions(session_factory, group_id, [(source_type, source_value)])
+    return run_id, (session_ids[0] if session_ids else None)
 
 
 # ---------------------------------------------------------------------------
@@ -282,7 +226,7 @@ async def _enqueue_target_checks(session_factory, redis, checks_queue, sid: str,
             url=t.url,
             group_id=group_id or "",
             request_id=request_id,
-            timeout=300,
+            timeout=CHECK_JOB_TIMEOUT_SECONDS,
         )
 
 

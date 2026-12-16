@@ -31,7 +31,9 @@ curl -H "X-API-Key: local-dev-key" http://localhost:8001/api/sessions
 
 It only forwards the exact `METHOD:/path` entries in
 `DEVELOPER_API_ENDPOINTS` — by default `GET /api/health`,
-`POST /api/sessions`, `GET /api/sessions/{id}` and its `/summary`. Anything
+`POST /api/sessions`, `GET /api/sessions/{id}` and its `/summary`, plus four
+group routes (`PUT /api/groups/by-key/{key}`, `POST /api/groups/{id}/runs`,
+`GET /api/groups/{id}/summary`, `GET /api/groups/summaries`). Anything
 else, including every `DELETE` and `GET /api/sessions` itself, returns `404`
 from the gateway without reaching the backend. Override the key with
 `DEVELOPER_API_KEYS` in your `.env`.
@@ -96,13 +98,33 @@ Groups are named collections of sources (GUIDs, workshops, pools) that can be ru
 
 Group management actions: rename, add/remove sources, sync metadata from Babylon, run all sources or a single source, pin/unpin.
 
+#### Keyed groups, runs and summaries (for schedulers)
+
+A machine client that owns a set of showrooms (Labagator's QA3 keeps one group per session window) can manage a group without ever storing a Soundcheck id. All four routes are on the developer API gateway.
+
+| Call | What it does |
+|---|---|
+| `PUT /api/groups/by-key/{external_key}` | Create or reconcile the group with this key. The body (`name`, `guids`, `workshop_guids`, `resource_pools`, `babylon_cluster`) is the **full desired definition**: sources not listed are removed (their past sessions stay as history). `201` on create, `200` otherwise, and an identical repeat writes nothing and enqueues nothing. Keys are slugs (`[A-Za-z0-9._-]`, no colons). Only groups that carry a key can be reached this way, so a UI-created group can never be edited by it. |
+| `POST /api/groups/{group_id}/runs` | Body `{"sources": [{"source_type", "source_value"}], "priority": "normal"\|"high"}`. Omit `sources` to run every source; an empty list is `422`, and every listed source must belong to the group. Creates **one run and its sessions in one transaction** and returns `202` with `run_id`, so the caller can poll at once. `Location` and `Retry-After` point at the summary. There is **no active-run guard**: a second call while a run is active starts a second run. |
+| `GET /api/groups/{group_id}/summary` | One entry per current source: the **newest** session's `status`, `reason`, target `counts`, `total`, `created_at`, `started_at`, `last_progress_at`, `completed_at`, `session_id` and `run_id`. A source that has never run is listed with a null `session_id`. Top level: `terminal` (no source is `pending`/`queued`/`running`) and `latest_run`. Fixed size: targets are tallied in SQL, so cost does not grow with showrooms or past runs. |
+| `GET /api/groups/summaries?external_keys=a&external_keys=b` | The same, for up to 100 keyed groups in four queries. Unknown keys come back in `not_found` instead of failing the call. |
+
+`last_progress_at` is the newest target start or finish in the session, the same expression the stale-session sweep uses to decide a run is alive, so a client's "looks stuck" hint and the sweep agree.
+
+`priority: "high"` sends the run's checks to a separate `checks-priority` queue with its own worker (`PRIORITY_CHECK_CONCURRENCY`, default 5), so a one-workshop re-run does not wait behind a window-sized run on the normal queue.
+
 ### Session Management
 
 Sessions support clone (re-run with same inputs), pin/unpin, and delete. Live results stream via SSE, and the sessions and groups list pages live-update each row's status over a single multiplexed SSE connection (`GET /api/{sessions,groups}/stream/status?ids=…`). A target may report **degraded** status when deferred tabs fail but all active tabs pass.
 
 A result's `detail` (tabs, content pages, qa-automation log) is by far the largest part of a session. `GET /api/sessions/{id}` includes it by default, so existing API consumers are unaffected; pass `?include_detail=false` to omit it. The UI does, and loads a target's detail only when it is opened, from `GET /api/sessions/{id}/targets/{target_id}/results`. The live stream (`/api/sessions/{id}/stream`) never carries `detail`. By default it sends the whole session on every event; the UI opens it with `?mode=delta`, which sends one snapshot and then only the targets that changed (`"partial": true`), coalescing bursts to at most four events a second. Measured on a 200-target run: 39.7 MB over the stream in default mode versus 0.65 MB in delta mode. JSON responses over 1 KB are gzip-compressed; event streams are not.
 
-Stale sessions (stuck in `queued` or `running` for more than 10 minutes) are automatically cleaned up on startup and periodically by the sweep cron task.
+Abandoned sessions are cleaned up on startup and every 5 minutes by the sweep cron task, and marked `failed` with reason `timed_out`. The sweep does two things:
+
+1. **A check whose job was lost** (a target still `running` more than the 300 s job timeout plus 60 s after it started: the worker died or the job was cancelled) is failed on its own, and its session is finalized straight away with `timed_out`, unless a sibling target is really `unhealthy`, which still wins. One lost check no longer holds a session open.
+2. **Any other `pending`, `queued` or `running` session** counts as abandoned when **no check has started or finished across any active session for `STALE_SESSION_IDLE_MINUTES`** (default 10), or when it is **older than `STALE_SESSION_MAX_MINUTES`** (default 120) regardless. A long group run whose workers are still making progress is therefore left alone, however long it takes. Restarting the API does not fail a healthy run for the same reason.
+
+Swept sessions are announced on the live streams (`session_complete`, `group_updated`), so an open page sees them end.
 
 ### Workshops Dashboard
 
@@ -182,12 +204,15 @@ npm run dev
 | `DEMO_TEAM_EMAILS` | _(empty)_ | Comma-separated emails treated as "Demo team" provisioners for the workshop "Provisioned by" filter (set in local `.env`; in OpenShift via `deploy/app-secret.yaml` — see `deploy/README.md`) |
 | `API_KEY` | _(empty)_ | If set, required via `X-API-Key` header for mutating requests directly against the backend. Distinct from `DEVELOPER_API_KEYS` below, but the dev-api-gateway reads it so it can substitute it on the upstream hop — without that, mutating developer requests would fail `api_key_guard`. External callers never see or send it |
 | `DEVELOPER_API_KEYS` | _(empty)_ | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated `X-API-Key` values for external developer integrations, each independently rotatable. Never forwarded to the backend. Compose defaults this to `local-dev-key` so the gateway is usable immediately; in OpenShift it comes from the developer-api-keys Secret. See `deploy/README.md`'s **Developer API Access** section |
-| `DEVELOPER_API_ENDPOINTS` | `GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated exact `METHOD:/path` entries the gateway forwards; everything else gets a `404`. Method-aware and closed by default — a new backend route is not exposed until added here. Malformed entries fail at startup. Replaced the prefix-based `DEVELOPER_API_PATHS`, which is now rejected |
+| `DEVELOPER_API_ENDPOINTS` | `GET:/api/health,POST:/api/sessions,GET:/api/sessions/{session_id},GET:/api/sessions/{session_id}/summary,PUT:/api/groups/by-key/{external_key},POST:/api/groups/{group_id}/runs,GET:/api/groups/{group_id}/summary,GET:/api/groups/summaries` | **Read by `dev_api_gateway.py`, not the main backend.** Comma-separated exact `METHOD:/path` entries the gateway forwards; everything else gets a `404`. Method-aware and closed by default — a new backend route is not exposed until added here. Malformed entries fail at startup. Replaced the prefix-based `DEVELOPER_API_PATHS`, which is now rejected |
 | `LOG_FORMAT` | `text` | Log output format: `text` or `json` |
 | `ENVIRONMENT` | `development` | Deployment environment name. In any value other than `development`, startup fails closed if neither `POSTGRES_PASSWORD` nor `DATABASE_URL` is set (instead of silently using default credentials) |
 | `ENABLE_DOCS` | `true` | Whether to expose `/docs`, `/redoc`, and `/openapi.json` |
 | `MAX_SSE_CONNECTIONS` | `200` | Max concurrent SSE connections (session/group streams, including the list-page status streams, which take one slot per open list page rather than per row); additional connections receive `503` |
 | `QA_HEALTHCHECK_TIMEOUT` | `90` | Max seconds to wait for a showroom's qa-automation healthcheck stream to finish (see [QA Automation Healthcheck](#qa-automation-healthcheck) below) |
+| `PRIORITY_CHECK_CONCURRENCY` | `5` | Concurrent checks on the priority queue's worker (`priority-check-worker`): runs started with `priority: "high"`. Kept small on purpose |
+| `STALE_SESSION_IDLE_MINUTES` | `10` | The sweep fails active sessions when no target has started or finished across all active sessions for this long. Raised to 6 if set lower: a `check_target` job can run 300 s, so a shorter limit would sweep busy workers |
+| `STALE_SESSION_MAX_MINUTES` | `120` | Ceiling: the sweep fails any active session older than this, even while other work keeps the workers busy (covers a job lost while still queued; a lost *running* check is handled sooner, see above). Raised to the idle value if set lower. A window of many broken showrooms is slow, since each failing QA healthcheck holds a worker slot for up to `QA_HEALTHCHECK_TIMEOUT`; size this for `targets x timeout / CHECK_CONCURRENCY` |
 
 #### Babylon
 
@@ -363,8 +388,11 @@ curl -X POST -H "X-API-Key: <your-key>" -H "Content-Type: application/json" \
 ```
 
 `DEVELOPER_API_ENDPOINTS` is an exact, method-aware allowlist — by default
-just `GET /api/health`, `POST /api/sessions`, `GET /api/sessions/{id}` and
-its `/summary`. Every `DELETE` and `PATCH`, the whole `/api/groups` surface,
+`GET /api/health`, `POST /api/sessions`, `GET /api/sessions/{id}` and its
+`/summary`, plus the four keyed-group routes under
+[Keyed groups, runs and summaries](#keyed-groups-runs-and-summaries-for-schedulers).
+Every `DELETE` and `PATCH`, the rest of `/api/groups` (list, detail, rename,
+pin, add/remove source, delete),
 `GET /api/sessions` (which lists every session) and the Babylon/workshop
 dashboard endpoints stay unreachable even with a valid key. Adding a route
 to the backend does **not** expose it. The backend itself has no knowledge

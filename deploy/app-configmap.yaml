@@ -10,6 +10,9 @@ metadata:
 data:
   REDIS_URL: "redis://redis:6379"
   CHECK_CONCURRENCY: "20"
+  # Slots on the checks-priority queue (priority-check-worker): re-runs that must
+  # not wait behind a window-sized run.
+  PRIORITY_CHECK_CONCURRENCY: "5"
   ORCHESTRATION_CONCURRENCY: "10"
   VERIFY_SSL: "false"
   # Max seconds to wait for a showroom's qa-automation healthcheck stream

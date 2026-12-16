@@ -11,12 +11,15 @@ from soundcheck.config import Settings, _derive_async_db_url, parse_endpoint_rul
 # real host environment / repo-root .env file can't leak into results.
 _ENV_VARS = (
     "CHECK_CONCURRENCY",
+    "PRIORITY_CHECK_CONCURRENCY",
     "ORCHESTRATION_CONCURRENCY",
     "DB_POOL_SIZE",
     "DB_MAX_OVERFLOW",
     "DB_POOL_RECYCLE",
     "MAX_SSE_CONNECTIONS",
     "QA_HEALTHCHECK_TIMEOUT",
+    "STALE_SESSION_IDLE_MINUTES",
+    "STALE_SESSION_MAX_MINUTES",
     "VERIFY_SSL",
     "LOG_FORMAT",
     "CORS_ORIGINS",
@@ -40,6 +43,20 @@ _ENV_VARS = (
 )
 
 
+# The external contract, spelled out so changing it means editing this list on
+# purpose. Mirrored in test_dev_api_gateway.DEFAULT_RULES and docker-compose.yml.
+DEFAULT_DEVELOPER_ENDPOINTS = [
+    "GET:/api/health",
+    "POST:/api/sessions",
+    "GET:/api/sessions/{session_id}",
+    "GET:/api/sessions/{session_id}/summary",
+    "PUT:/api/groups/by-key/{external_key}",
+    "POST:/api/groups/{group_id}/runs",
+    "GET:/api/groups/{group_id}/summary",
+    "GET:/api/groups/summaries",
+]
+
+
 def make_settings(monkeypatch: pytest.MonkeyPatch, **env: str) -> Settings:
     """Build a Settings instance from a clean environment (no .env file)."""
     for key in _ENV_VARS:
@@ -53,23 +70,21 @@ class TestDefaults:
     def test_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s = make_settings(monkeypatch)
         assert s.check_concurrency == 20
+        assert s.priority_check_concurrency == 5
         assert s.orchestration_concurrency == 10
         assert s.db_pool_size == 10
         assert s.db_max_overflow == 20
         assert s.db_pool_recycle == 3600
         assert s.max_sse_connections == 200
         assert s.qa_healthcheck_timeout == 90
+        assert s.stale_session_idle_minutes == 10
+        assert s.stale_session_max_minutes == 120
         assert s.verify_ssl is True
         assert s.log_format == "text"
         assert s.cors_origins == ["http://localhost:5173"]
         assert s.api_key == ""
         assert s.developer_api_keys == []
-        assert s.developer_api_endpoints == [
-            "GET:/api/health",
-            "POST:/api/sessions",
-            "GET:/api/sessions/{session_id}",
-            "GET:/api/sessions/{session_id}/summary",
-        ]
+        assert s.developer_api_endpoints == DEFAULT_DEVELOPER_ENDPOINTS
         assert s.backend_url == "http://localhost:8000"
         assert s.enable_docs is True
         assert s.redis_url == "redis://localhost:6379"
@@ -107,6 +122,32 @@ class TestPositiveIntFallback:
         assert s.qa_healthcheck_timeout == 90
 
 
+class TestStaleSessionLimits:
+    def test_valid_values_passed_through(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="15", STALE_SESSION_MAX_MINUTES="120")
+        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (15, 120)
+
+    def test_non_numeric_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="banana", STALE_SESSION_MAX_MINUTES="")
+        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (10, 120)
+
+    @pytest.mark.parametrize("idle", ["1", "5", "0", "-3"])
+    def test_idle_below_the_job_timeout_is_raised(self, monkeypatch: pytest.MonkeyPatch, idle: str) -> None:
+        """`check_target` jobs run for up to 300 s, so a worker slot can go that
+        long between a start and a finish. An idle limit at or under that would
+        sweep a run whose workers are all busy -- the bug this setting fixes."""
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES=idle)
+        assert s.stale_session_idle_minutes == 6
+
+    def test_idle_just_above_the_job_timeout_is_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="6")
+        assert s.stale_session_idle_minutes == 6
+
+    def test_ceiling_below_idle_is_raised_to_idle(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        s = make_settings(monkeypatch, STALE_SESSION_IDLE_MINUTES="20", STALE_SESSION_MAX_MINUTES="8")
+        assert (s.stale_session_idle_minutes, s.stale_session_max_minutes) == (20, 20)
+
+
 class TestCorsOrigins:
     def test_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
         s = make_settings(monkeypatch)
@@ -138,28 +179,36 @@ class TestDeveloperApiAccess:
         s = make_settings(monkeypatch, DEVELOPER_API_KEYS="key-one,,  ,key-two")
         assert s.developer_api_keys == ["key-one", "key-two"]
 
-    def test_developer_api_endpoints_default_is_exactly_the_ci_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_developer_api_endpoints_default_is_exactly_the_documented_set(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Asserted as a set, not a membership check: an endpoint added to the
         default must fail this test rather than slip in unnoticed. The default
         is the external contract."""
         s = make_settings(monkeypatch)
-        assert set(s.developer_api_endpoints) == {
-            "GET:/api/health",
-            "POST:/api/sessions",
-            "GET:/api/sessions/{session_id}",
-            "GET:/api/sessions/{session_id}/summary",
-        }
+        assert set(s.developer_api_endpoints) == set(DEFAULT_DEVELOPER_ENDPOINTS)
 
-    def test_developer_api_endpoints_default_excludes_destructive_and_group_routes(
+    def test_developer_api_endpoints_default_excludes_destructive_and_broad_group_routes(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A developer key must not be able to delete sessions/groups, mutate
-        groups, or enumerate every session in the system."""
+        """A developer key must not be able to delete sessions/groups, rename or
+        re-source a group, list every group, or enumerate every session. Exactly
+        four group routes are open; every other /api/groups entry is a defect."""
         s = make_settings(monkeypatch)
         joined = ",".join(s.developer_api_endpoints)
         assert "DELETE:" not in joined
         assert "PATCH:" not in joined
-        assert "/api/groups" not in joined
+        group_routes = {e for e in s.developer_api_endpoints if "/api/groups" in e}
+        assert group_routes == {
+            "PUT:/api/groups/by-key/{external_key}",
+            "POST:/api/groups/{group_id}/runs",
+            "GET:/api/groups/{group_id}/summary",
+            "GET:/api/groups/summaries",
+        }
+        # The list-all and detail routes (which carry every run and target) stay shut.
+        assert "GET:/api/groups" not in s.developer_api_endpoints
+        assert "GET:/api/groups/{group_id}" not in s.developer_api_endpoints
+        assert "POST:/api/groups" not in s.developer_api_endpoints
         assert "/api/workshops" not in joined
         assert "/api/config/clusters" not in joined
         # GET /api/sessions (list-all) must not be present; the parameterised
