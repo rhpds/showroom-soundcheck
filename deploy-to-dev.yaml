@@ -24,10 +24,10 @@ Wait until it shows `completed success`.
 
 ### 3. Update the deployment manifests
 
-Edit `deploy/app-deployment.yaml`, `deploy/worker-deployment.yaml`, and `deploy/frontend-deployment.yaml` -- update the image tags and version labels to match:
+Edit `deploy/app-deployment.yaml`, `deploy/worker-deployment.yaml`, `deploy/frontend-deployment.yaml`, and `deploy/dev-api-gateway-deployment.yaml` -- update the image tags and version labels to match:
 
 ```
-# app-deployment.yaml + worker-deployment.yaml
+# app-deployment.yaml + worker-deployment.yaml + dev-api-gateway-deployment.yaml
 image: quay.io/rhpds/showroom-soundcheck-backend:v1.X.Y
 
 # frontend-deployment.yaml
@@ -68,7 +68,17 @@ oc set image deployment/showroom-soundcheck-orchestration-worker \
 oc set image deployment/showroom-soundcheck-check-worker \
   worker=quay.io/rhpds/showroom-soundcheck-backend:v1.X.Y \
   -n showroom-soundcheck-dev
+
+oc set image deployment/showroom-soundcheck-priority-check-worker \
+  worker=quay.io/rhpds/showroom-soundcheck-backend:v1.X.Y \
+  -n showroom-soundcheck-dev
+
+oc set image deployment/showroom-soundcheck-dev-api-gateway \
+  dev-api-gateway=quay.io/rhpds/showroom-soundcheck-backend:v1.X.Y \
+  -n showroom-soundcheck-dev
 ```
+
+`oc set image` does not update the `app.kubernetes.io/version` labels or any new manifest (e.g. a new worker Deployment, ConfigMap keys, NetworkPolicy). Use the full apply loop when a release adds or changes manifests.
 
 ### 5. Verify
 
@@ -77,6 +87,8 @@ oc rollout status deployment/showroom-soundcheck-app -n showroom-soundcheck-dev 
 oc rollout status deployment/showroom-soundcheck-frontend -n showroom-soundcheck-dev --timeout=120s
 oc rollout status deployment/showroom-soundcheck-orchestration-worker -n showroom-soundcheck-dev --timeout=120s
 oc rollout status deployment/showroom-soundcheck-check-worker -n showroom-soundcheck-dev --timeout=120s
+oc rollout status deployment/showroom-soundcheck-priority-check-worker -n showroom-soundcheck-dev --timeout=120s
+oc rollout status deployment/showroom-soundcheck-dev-api-gateway -n showroom-soundcheck-dev --timeout=120s
 oc get pods -n showroom-soundcheck-dev
 ```
 
@@ -84,7 +96,7 @@ Route URL: `https://showroom-soundcheck-dev.apps.ocpv-infra01.dal12.infra.demo.r
 
 ### Current state
 
-- **Latest deployed**: v1.8.1 (backend + frontend)
+- **Latest deployed**: v1.10.0 (backend + frontend)
 - **Cluster**: `showroom-soundcheck-dev` on `api.ocpv-infra01.dal12.infra.demo.redhat.com:6443`
-- **Architecture**: oauth-proxy (HTTP :4180, edge TLS on Route) → frontend (Node.js :5173, static + /api proxy) → backend (FastAPI :8000) + orchestration-worker + check-worker (SAQ) + redis + postgres StatefulSet
+- **Architecture**: oauth-proxy (HTTP :4180, edge TLS on Route) → frontend (Node.js :5173, static + /api proxy) → backend (FastAPI :8000) + orchestration-worker + check-worker + priority-check-worker (SAQ) + dev-api-gateway (external API keys, :8001) + redis + postgres StatefulSet
 - **Secrets** (already created, don't need to recreate): `postgres-credentials`, `showroom-soundcheck-proxy`, `babylon-kubeconfigs`, `showroom-soundcheck-app-secrets` (DEMO_TEAM_EMAILS roster, created in v1.4.0)
