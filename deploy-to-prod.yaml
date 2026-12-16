@@ -86,12 +86,19 @@ hostnames or repoint prod's Route.
 | Route | Prod (live) | In git |
 |---|---|---|
 | `showroom-soundcheck` | `showroom-soundcheck.apps.ocpv-infra01.dal12.infra.demo.redhat.com` → `oauth-proxy-service` | dev host |
-| `showroom-soundcheck-api` | **does not exist in prod** (no developer API exposed) | dev host |
+| `showroom-soundcheck-api` | `api-showroom-soundcheck.apps.ocpv-infra01.dal12.infra.demo.redhat.com` → `showroom-soundcheck-dev-api-gateway` (created 2026-12-16) | dev host |
 
-Prod's UI Route is managed by hand. The apply loop below skips both files.
-To expose the developer API in prod: create `showroom-soundcheck-developer-api-keys`
-(see `deploy/README.md`), then create the Route by hand with a prod hostname.
-Until then the `dev-api-gateway` pods in prod run but have no Route and no keys.
+Both Routes are managed by hand. The apply loop below skips both files.
+Applied verbatim, OpenShift rejects them (host already claimed by the dev Route
+in `showroom-soundcheck-dev`) — the likely reason the API Route was missing
+after the first prod apply (inferred; events had expired).
+
+To (re)create the API Route with the prod hostname:
+
+```bash
+sed 's#^  host: .*#  host: api-showroom-soundcheck.apps.ocpv-infra01.dal12.infra.demo.redhat.com#' \
+  deploy/app-api-route.yaml | oc apply -n showroom-soundcheck -f -
+```
 
 ### 5. Apply to OCP
 
@@ -108,7 +115,10 @@ for f in deploy/*.yaml; do
 done
 ```
 
-(Both Route files are excluded — see step 4.)
+(Both Route files are excluded — see step 4. `*-secret.yaml` is excluded too:
+apply `deploy/app-developer-api-key-secret.yaml` by hand, then
+`oc rollout restart deployment/showroom-soundcheck-dev-api-gateway`, because
+the gateway reads it via `envFrom` at pod start.)
 
 Or to just update individual deployments:
 
@@ -153,7 +163,15 @@ oc rollout status deployment/showroom-soundcheck-dev-api-gateway -n showroom-sou
 oc get pods -n showroom-soundcheck
 ```
 
-Route URL: `https://showroom-soundcheck.apps.ocpv-infra01.dal12.infra.demo.redhat.com`
+Developer API smoke test (substitute a key from the secret):
+
+- `GET /healthz` → 200, no key
+- `GET /api/health` → 401 without or with a wrong key, 200 with a valid key
+- `GET /api/sessions` and `GET /api/groups` → 404 (not on the allowlist)
+
+Route URLs:
+- UI: `https://showroom-soundcheck.apps.ocpv-infra01.dal12.infra.demo.redhat.com`
+- Developer API: `https://api-showroom-soundcheck.apps.ocpv-infra01.dal12.infra.demo.redhat.com`
 
 ### Current state
 
@@ -164,9 +182,11 @@ Route URL: `https://showroom-soundcheck.apps.ocpv-infra01.dal12.infra.demo.redha
 - **Architecture**: oauth-proxy (HTTP :4180, edge TLS on Route) → frontend
   (Node.js :5173, static + /api proxy) → backend (FastAPI :8000) +
   orchestration-worker + check-worker + priority-check-worker (SAQ) +
-  dev-api-gateway (:8001, no Route in prod) + redis + postgres StatefulSet
+  dev-api-gateway (:8001, own Route `showroom-soundcheck-api`) + redis +
+  postgres StatefulSet
 - **Database**: alembic head `c9d0e1f2a3b4` (v1.10.0). v1.8.1 was `a7b8c9d0e1f2`.
 - **Secrets** (confirmed present 2026-12-16): `postgres-credentials`,
   `showroom-soundcheck-proxy`, `babylon-kubeconfigs` (east, west, integration),
-  `showroom-soundcheck-app-secrets`. **Missing:** `showroom-soundcheck-developer-api-keys`
-  (optional; the gateway 401s every request without it).
+  `showroom-soundcheck-app-secrets`, and `showroom-soundcheck-developer-api-keys`
+  (added 2026-12-16 by hand from the git-ignored
+  `deploy/app-developer-api-key-secret.yaml`; same keys as dev).
